@@ -5,6 +5,7 @@ import type { TaskSpec } from '../domain/types.js'
 import type { TaskPolicy } from '../policy.js'
 import type { WaitMode } from '../wait.js'
 import type { RequestBudget } from '../request-ledger.js'
+import { assertFlowStageDispatch } from '../flow-stage.js'
 
 const taskObservationSchema = {
   type: 'object' as const, additionalProperties: false,
@@ -91,6 +92,9 @@ export function registerSwarmTools(ctx: Context, service: SwarmService): () => v
       + 'Shape: ONE run per goal — put parallel workstreams in the same DAG as concurrent tasks, never in separate runs. '
       + 'If you have already planned, pass your plan as the spec and tasks: an architect agent reviews and refines it into PLAN.md before any builder starts '
       + '(automatic; skip per-run with architectReview=false). '
+      + 'Role/stage gate: the dispatching session\'s approved flow mode/stage (flowStage) must exist and allow every task role and reviewBy before the run is created; '
+      + 'no state or no service rejects the dispatch. Stage 5 requires reviewer/reviewBy and requires an integrator with more than one builder; '
+      + 'architect is not allowed at stage 5 (architectReview=true there is rejected). '
       + 'IMPORTANT: this returns when the run is CREATED, not finished — a run is finished only when swarm_status/swarm_wait shows it completed; '
       + 'never report a run as done without that. '
       + 'HARD LIMIT: one active run per chat — if this chat already has a running swarm, the dispatch is REJECTED. '
@@ -111,17 +115,29 @@ export function registerSwarmTools(ctx: Context, service: SwarmService): () => v
     },
     isConcurrencySafe: () => false,
     execute: async (args, exec) => {
+      const tasks = args.tasks as TaskSpec[]
+      // T2.7: reject before any run/child exists. The session comes from the
+      // caller agent (exec.agent), and the approved mode/stage comes ONLY from
+      // the read-only flowStage service for that session.
+      const flow = assertFlowStageDispatch(ctx, exec.agent, tasks)
+      if (flow.stage === 5 && args.architectReview === true) {
+        throw new Error('flow-stage: en etapa 5 no se permite architect; no pidas architectReview=true en este despacho.')
+      }
+      // Stage 5 never admits architect, so suppress the default architect-review
+      // injection there (the service's requireArchitectReview default stays
+      // unchanged for the stages that do allow architect).
+      const architectReview = flow.stage === 5 ? false : args.architectReview
       const result = service.dispatch(
         {
           title: args.title,
           spec: args.spec,
           // Preserve validated contracts, including unknown fields for the domain
           // validator to reject rather than silently weakening their semantics.
-          tasks: args.tasks as TaskSpec[],
+          tasks,
           ...(args.policy !== undefined ? { policy: args.policy as TaskPolicy } : {}),
           ...(args.budget !== undefined ? { budget: args.budget as RequestBudget } : {}),
           ...(args.endorse === true ? { endorse: true } : {}),
-          ...(args.architectReview !== undefined ? { architectReview: args.architectReview } : {}),
+          ...(architectReview !== undefined ? { architectReview } : {}),
         },
         exec.agent,
       )

@@ -43,32 +43,36 @@
 - `tests/artifacts-policy.test.ts`: contratos de prompts T2.1.
 - `tests/config.test.ts`: default/override de `readOnlyPresets`.
 - `tests/badge.test.ts` y `tests/client-state.test.ts`: etiquetas T2.4.
+- `tests/flow-stage-gate.test.ts`: T2.7 (mapa completo/abreviado, reviewer/integrator/security, servicio ausente/estado indefinido, sesión).
+- `tests/service.test.ts`: T2.7 integración por la herramienta real (rechazo sin run/child, etapa 5, etapa 4, servicio ausente).
 
-## T2.7 (NO implementado) — contrato esperado con `dsh-flow-stage`
+## T2.7 — Validación dura de rol contra etapa/modo (implementada)
 
-T2.7 no se implementó en este fork. Para activarlo se espera un servicio host-only del bundle `dsh-flow-stage` (sin tipos de evento de sesión nuevos), accesible desde el contexto del plugin de Swarm, con una lectura síncrona o awaitable por `sessionId` de la sesión que despacha. Contrato mínimo esperado:
+Se usa el servicio real del bundle `../dsh-flow-stage`: `ctx.get('flowStage')?.get(sessionId)` devuelve `{ mode, stage }` congelado o `undefined`. No se modificó `dsh-flow-stage` ni se instaló nada en `~/.dsh`.
 
-```ts
-interface FlowStageService {
-  // Estado fijado/aprobado por el operador para ESTA sesión.
-  // undefined/null = no hay estado válido (no asumir completo ni abreviado).
-  getStage(sessionId: string):
-    | { modo: 'completo' | 'abreviado'; etapa: 0 | 1 | 2 | 3 | 4 | 5 | 6; updatedAt?: number; approvedBy?: string }
-    | undefined
-    | Promise<...>
-}
-```
+### Cambios
 
-Qué habría que tocar en el fork (fuera de alcance hoy):
+- `src/flow-stage.ts` (nuevo):
+  - tipos `FlowStageState`/`FlowStageService` y el mapa de README §3.7 (`FLOW_STAGE_ROLES`);
+  - `dispatchingSessionId(agent)` toma el id de la sesión del Lead que llama a la herramienta (`agent.session.id`, con respaldo en `session.header.id`/`agent.id`, nunca una constante);
+  - `readFlowStage(ctx, agent)` resuelve `ctx.get('flowStage')` en el momento del despacho, valida la forma y convierte servicio ausente, `get` que falla, `undefined` o valor inválido en rechazo conservador;
+  - `validateFlowStageTasks(state, tasks)` valida cada rol y cada `reviewBy` contra el mapa, y en etapa 5 exige reviewer y (con más de un builder) integrator;
+  - `assertFlowStageDispatch(ctx, agent, tasks)` hace lectura + validación.
+- `src/tools/index.ts`: `swarm_dispatch` llama a `assertFlowStageDispatch(ctx, exec.agent, tasks)` **antes** de `service.dispatch`; un rechazo no crea run ni child. En etapa 5 suprime la inyección automática de `architect` (no permitido en esa etapa) y rechaza `architectReview: true`. La descripción de la herramienta anuncia el gate. No se agregó herramienta para cambiar etapa/modo.
+- Tests: `tests/flow-stage-gate.test.ts` (17 casos puros: resolución del servicio, sesión, mapa, `reviewBy`, reviewer/integrator/security, ausencia/undefined/inválido) y 4 casos de integración en `tests/service.test.ts` por la herramienta real y el servicio real (rechazo sin run ni child, sesión usada, servicio ausente/estado indefinido, roles válidos, etapa 4, etapa 5, supresión de architect). `tests/tool-contracts.test.ts` se adaptó al gate.
 
-1. `src/config.ts` / servicio de `dsh-flow-stage`: nombre de servicio o mecanismo de lectura configurable; si no hay servicio o no hay estado, comportamiento conservador (rechazar despacho de roles de Swarm).
-2. `src/service.ts` (`dispatch`, antes de `run/created`): leer el estado de la sesión que despacha usando el `sessionId` capturado; validar cada tarea y `reviewBy` contra el mapa de etapa/modo (README §3.7), rechazando roles fuera del mapa y runs de etapa 5 sin reviewer; validar integrator solo con más de un builder/paralelo/solapado; permitir security sin exigirlo. El `RunDispatchContext` o un campo del run conviene que registre la etapa/modo observados para auditoría (sin inventar tipos de evento de sesión).
-3. `src/tools/index.ts` y `src/service.ts`: devolver el error de validación en `swarm_dispatch` antes de crear el run/child; no agregar una herramienta para que el Lead cambie etapa/modo.
-4. `src/domain/types.ts`: tipos del estado leído (si no viven en el bundle de etapa) y, si se audita en el run, el snapshot etapa/modo.
-5. `src/dispatch/spawn.ts`: sin cambios obligatorios para la validación; no convertir el estado en un prompt del rol ni modificar la autoridad del run.
-6. Tests: rol fuera de etapa rechazado antes de crear child, rol válido permitido, consulta técnica de etapa 4 permitida, abreviado sin architect/planner, etapa 5 sin reviewer rechazada, multi-builder sin integrator rechazado, un solo builder no exige integrator, security permitido/no exigido, sin estado → rechazo conservador.
+### Interpretaciones resueltas
 
-Bloqueos conocidos para T2.7: el servicio de `dsh-flow-stage` y su nombre/API aún no existen en este checkout; no se tocó ese bundle.
+- **Etapa 5 y reviewer**: se exige reviewer/reviewBy cuando el run contiene tareas de ejecución/revisión (`builder`, `integrator` o `reviewer`); un run solo de `security` no se considera ejecución/revisión. El reviewer puede ser una tarea de rol `reviewer` o cualquier tarea con `reviewBy: "reviewer"`. Esto sigue README §3.7 (“reviewer obligatorio en las tareas de ejecución/revisión”).
+- **Integrator**: se exige con más de un `builder` (el caso de trabajo paralelo/solapado del mapa). Con un solo builder no se exige. Un integrator presente con un solo builder no se rechaza (T2.7 pide “no exigirlo”, no prohíbe invocarlo).
+- **Security**: se permite en etapa 5 y nunca se exige.
+- **Mapa**: modo `completo` admite etapas 0–6 con los roles de README §3.7; modo `abreviado` solo admite etapas 0 y 5; etapa 0 de abreviado no despacha roles; `architect`/`planner` quedan rechazados en abreviado.
+- **Fuente única**: solo el estado leído del servicio de la sesión; no hay fallback a `completo`/`abreviado`, ni configuración que lo sustituya.
+- **Inyección de architect**: en etapa 5 no hay architect permitido, así que el default `requireArchitectReview` no inyecta esa tarea en un despacho de etapa 5; `architectReview: true` explícito se rechaza. En etapas 2/4 la inyección conserva su comportamiento.
+
+### Límite conocido
+
+El gate se aplica en la herramienta `swarm_dispatch` (camino del Lead). El comando humano `/swarm <goal>` de `src/command.ts` es otro camino directo al servicio y no se modificó en T2.7; su DAG fijo `architect`+`builder` no encaja en un único estado del mapa de README §3.7.
 
 ## Instalación, build y tests ejecutados (2026-12-14)
 
@@ -84,7 +88,7 @@ pnpm run build
 # exit 0 — lib + client bundle (v0.6.36)
 
 pnpm run verify:build
-# exit 0 — version 0.6.36, 64 inputs, 55 outputs, 7 tools
+# exit 0 — version 0.6.36, 65 inputs, 57 outputs, 7 tools
 
 pnpm run typecheck
 # exit 0
@@ -94,7 +98,8 @@ pnpm test
 #   tests/store-ownership.test.ts > rejects a contender while an old owner is paused...
 #   SyntaxError: Unexpected end of JSON input al leer un archivo de handshake parcial;
 #   el reintento aislado del archivo pasó (23/23).
-# después de los cambios: 40 files, 1050 tests passed, exit 0.
+# después de T2.1/T2.2/T2.4: 40 files, 1050 tests passed, exit 0.
+# después de T2.7: 41 files, 1071 tests passed, exit 0.
 ```
 
 Remotos: `origin` y `upstream` = `https://github.com/linkbag/dsh-swarm-orchestrator` (fetch y push).

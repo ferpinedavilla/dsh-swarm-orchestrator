@@ -7,6 +7,7 @@ import * as swarmPlugin from '../src/index.js'
 import { SwarmService, sanitizeToolNames } from '../src/service.js'
 import { FAST_FAILURE_MS, isUnsupportedEffortError, taskReportRelPath } from '../src/dispatch/spawn.js'
 import { captureAuthority, type EvidenceShell } from '../src/authority.js'
+import { registerSwarmTools } from '../src/tools/index.js'
 
 type EvidenceRequest = Parameters<EvidenceShell['resolve']>[0]
 
@@ -422,6 +423,23 @@ async function bootSwarm(overrides: Record<string, unknown> = {}): Promise<{ ctx
   const service = traced[Symbol.for('cordis.original')] as SwarmService | undefined
   if (service === undefined) throw new Error('swarm service could not be unwrapped from trace proxy')
   return { ctx, service, fake, shell, dir }
+}
+
+/** Register the real swarm_dispatch tool over a real service with a scripted flowStage service. */
+function registerDispatchTool(
+  service: SwarmService,
+  flowStage?: { get(sessionId: string): unknown },
+): { execute(args: Record<string, unknown>, exec: { agent: unknown; signal: AbortSignal }): Promise<unknown> } {
+  const definitions = new Map<string, { name: string; execute(args: Record<string, unknown>, exec: { agent: unknown; signal: AbortSignal }): Promise<unknown> }>()
+  const tools = {
+    register: (definition: { name: string; execute(args: Record<string, unknown>, exec: { agent: unknown; signal: AbortSignal }): Promise<unknown> }) => {
+      definitions.set(definition.name, definition)
+      return () => { definitions.delete(definition.name) }
+    },
+  }
+  const toolCtx = { get: (name: string) => name === 'tools' ? tools : name === 'flowStage' ? flowStage : undefined }
+  registerSwarmTools(toolCtx as never, service)
+  return definitions.get('swarm_dispatch')!
 }
 
 const dirs: string[] = []
@@ -1639,6 +1657,107 @@ describe('swarm service (integration, fake subagents)', () => {
     expect(reviewPrompt).not.toContain("The task agent's own report")
     expect(reviewPrompt).not.toContain('.dsh-swarm/run-')
     await waitFor(() => service.snapshot().runs.find((r) => r.id === result.runId)?.status === 'completed', 5000, 'reviewed run completes')
+  })
+
+  it('T2.7: rejects a role outside the session stage before creating a run or child and uses the caller session id', async () => {
+    const { ctx, service, fake, dir } = await bootSwarm()
+    contexts.push(ctx)
+    dirs.push(dir)
+    const seen: string[] = []
+    const tool = registerDispatchTool(service, {
+      get: (sessionId: string) => { seen.push(sessionId); return { mode: 'completo', stage: 2 } },
+    })
+    const before = service.snapshot().runs.length
+    await expect(tool.execute(
+      { title: 'gate stage 2', spec: 's', tasks: [{ id: 'a', subject: 'A', description: 'd', role: 'builder', reviewBy: 'reviewer' }] },
+      { agent: makeDispatcher(), signal: new AbortController().signal },
+    )).rejects.toThrow(/rol "builder".*no permitido en modo "completo", etapa 2/)
+    expect(seen).toEqual(['parent-1'])
+    expect(service.snapshot().runs.length).toBe(before)
+    expect(fake.calls).toHaveLength(0)
+  })
+
+  it('T2.7: rejects when the flowStage service is absent or returns no state, creating no run or child', async () => {
+    const { ctx, service, fake, dir } = await bootSwarm()
+    contexts.push(ctx)
+    dirs.push(dir)
+    const args = { title: 'gate absent', spec: 's', tasks: [{ id: 'a', subject: 'A', description: 'd', role: 'builder', reviewBy: 'reviewer' }] }
+    const exec = { agent: makeDispatcher(), signal: new AbortController().signal }
+    const absent = registerDispatchTool(service)
+    await expect(absent.execute(args, exec)).rejects.toThrow(/servicio flowStage no está disponible/)
+    const noState = registerDispatchTool(service, { get: () => undefined })
+    await expect(noState.execute(args, exec)).rejects.toThrow(/no tiene un estado de etapa\/modo legible/)
+    expect(service.snapshot().runs).toHaveLength(0)
+    expect(fake.calls).toHaveLength(0)
+  })
+
+  it('T2.7: allows a valid stage 5 run, suppresses architect injection there, and allows the stage 4 architect consultation', async () => {
+    const { ctx, service, dir } = await bootSwarm({ requireArchitectReview: true })
+    contexts.push(ctx)
+    dirs.push(dir)
+    let state: { mode: 'completo' | 'abreviado'; stage: 0 | 1 | 2 | 3 | 4 | 5 | 6 } = { mode: 'completo', stage: 5 }
+    const tool = registerDispatchTool(service, { get: () => state })
+    const exec = { agent: makeDispatcher(), signal: new AbortController().signal }
+
+    const complete5 = await tool.execute(
+      { title: 'build', spec: 's', tasks: [{ id: 'a', subject: 'A', description: 'd', role: 'builder', reviewBy: 'reviewer' }] },
+      exec,
+    )
+    expect(String(complete5)).toMatch(/Run run-.* created with 1 tasks/)
+    let run = service.snapshot().runs.find((candidate) => candidate.status === 'planning')!
+    // architect is not allowed at stage 5: the default architect review must not be injected.
+    expect(run.taskIds).toEqual(['a'])
+    expect(run.planPath).toBeUndefined()
+    service.abort(run.id)
+
+    state = { mode: 'abreviado', stage: 5 }
+    const abbreviated5 = await tool.execute(
+      { title: 'build short', spec: 's', tasks: [{ id: 'a', subject: 'A', description: 'd', role: 'builder', reviewBy: 'reviewer' }] },
+      exec,
+    )
+    expect(String(abbreviated5)).toMatch(/Run run-.* created with 1 tasks/)
+    run = service.snapshot().runs.find((candidate) => candidate.status === 'planning')!
+    expect(run.title).toBe('build short')
+    expect(run.taskIds).toEqual(['a'])
+    service.abort(run.id)
+
+    state = { mode: 'completo', stage: 4 }
+    const consult4 = await tool.execute(
+      { title: 'technical consult', spec: 's', tasks: [{ id: 'plan', subject: 'P', description: 'd', role: 'architect' }] },
+      exec,
+    )
+    expect(String(consult4)).toMatch(/Run run-.* created with 1 tasks/)
+    run = service.snapshot().runs.find((candidate) => candidate.status === 'planning')!
+    expect(run.title).toBe('technical consult')
+    expect(run.taskIds).toEqual(['plan'])
+    service.abort(run.id)
+  })
+
+  it('T2.7: rejects stage 5 without reviewer, multi-builder without integrator, and architectReview=true at stage 5', async () => {
+    const { ctx, service, fake, dir } = await bootSwarm({ requireArchitectReview: true })
+    contexts.push(ctx)
+    dirs.push(dir)
+    const tool = registerDispatchTool(service, { get: () => ({ mode: 'completo', stage: 5 }) })
+    const exec = { agent: makeDispatcher(), signal: new AbortController().signal }
+    const before = service.snapshot().runs.length
+
+    await expect(tool.execute(
+      { title: 'no reviewer', spec: 's', tasks: [{ id: 'a', subject: 'A', description: 'd', role: 'builder' }] },
+      exec,
+    )).rejects.toThrow(/exige reviewer/)
+    await expect(tool.execute(
+      { title: 'two builders', spec: 's', tasks: [
+        { id: 'a', subject: 'A', description: 'd', role: 'builder', reviewBy: 'reviewer' },
+        { id: 'b', subject: 'B', description: 'd', role: 'builder', reviewBy: 'reviewer' },
+      ] },
+      exec,
+    )).rejects.toThrow(/exige una tarea de rol "integrator"/)
+    await expect(tool.execute(
+      { title: 'architect review at 5', spec: 's', tasks: [{ id: 'a', subject: 'A', description: 'd', role: 'builder', reviewBy: 'reviewer' }], architectReview: true },
+      exec,
+    )).rejects.toThrow(/etapa 5 no se permite architect/)
+    expect(service.snapshot().runs.length).toBe(before)
+    expect(fake.calls).toHaveLength(0)
   })
 
   it('retry prompts carry prior-attempt notes and the resume rule', async () => {

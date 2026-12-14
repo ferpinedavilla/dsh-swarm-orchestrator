@@ -6,14 +6,17 @@ type Tool = { name: string; description: string; parameters: Record<string, unkn
 function tools() {
   const definitions = new Map<string, Tool>()
   const service = { dispatch: vi.fn(() => ({ runId: 'r', taskCount: 1, status: 'planning' })), waitForChange: vi.fn(async () => 'cursor 12'), interruptTask: vi.fn(), retryTask: vi.fn(), completeTaskExternally: vi.fn() }
-  registerSwarmTools({ get: () => ({ register: (definition: Tool) => { definitions.set(definition.name, definition); return () => definitions.delete(definition.name) } }) } as never, service as never)
+  const registry = { register: (definition: Tool) => { definitions.set(definition.name, definition); return () => { definitions.delete(definition.name) } } }
+  // T2.7: swarm_dispatch asks the Host for the Lead session's approved stage.
+  const flowStage = { get: (_sessionId: string) => ({ mode: 'completo' as const, stage: 5 as const }) }
+  registerSwarmTools({ get: (name: string) => name === 'tools' ? registry : name === 'flowStage' ? flowStage : undefined } as never, service as never)
   return { definitions, service, invoke: (name: string, args: unknown) => definitions.get(name)!.execute(args, { agent: { id: 'owner' }, signal: new AbortController().signal } as never) }
 }
 
 describe('model-facing hardening contracts', () => {
   it('preserves policy, budgets and artifact contracts through actual tool validation', async () => {
     const r = tools()
-    const task = { id: 'a', subject: 'A', description: 'Synthetic', role: 'builder', evidence: { artifacts: [{ path: 'out.json', format: 'json', schemaVersion: 1, requiredKeys: ['version'] }] }, policy: { evidence: 'required' } }
+    const task = { id: 'a', subject: 'A', description: 'Synthetic', role: 'builder', reviewBy: 'reviewer', evidence: { artifacts: [{ path: 'out.json', format: 'json', schemaVersion: 1, requiredKeys: ['version'] }] }, policy: { evidence: 'required' } }
     const policy = { version: 1, evidence: 'required', review: 'strict', isolation: 'advisory' }
     const budget = { mode: 'advisory', maxRequests: 2 }
     await r.invoke('swarm_dispatch', { title: 'synthetic', spec: 's', tasks: [task], policy, budget })
@@ -23,7 +26,7 @@ describe('model-facing hardening contracts', () => {
 
   it('does not strip unknown task fields before the domain validator can refuse them', async () => {
     const r = tools()
-    const task = { id: 'a', subject: 'A', description: 'Synthetic', role: 'builder', inventedStrictBoundary: true }
+    const task = { id: 'a', subject: 'A', description: 'Synthetic', role: 'builder', reviewBy: 'reviewer', inventedStrictBoundary: true }
     await r.invoke('swarm_dispatch', { title: 'synthetic', spec: 's', tasks: [task] })
     const forwarded = (r.service.dispatch.mock.calls[0] as unknown[])[0] as { tasks: unknown[] }
     expect(forwarded.tasks).toEqual([task])
