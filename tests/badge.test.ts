@@ -8,7 +8,7 @@
 // window. These tests pin the corrected rule, starting with the exact board that
 // produced the report.
 import { describe, expect, it } from 'vitest'
-import { badgeView } from '../client/badge.js'
+import { badgeLine, badgeView } from '../client/badge.js'
 
 /** The real live board at the time of the report: newest run completed, older ones failed. */
 const REPORTED_BOARD = [
@@ -98,3 +98,19 @@ describe('global swarm badge label', () => {
     expect(badgeView([{ status: 'completed' }]).text).toBe('🐝 last swarm run: completed')
   })
 })
+
+describe('global swarm badge freshness suffix', () => {
+  it('never appends the healthy live stream label to the last run label', () => {
+    expect(badgeLine('🐝 last swarm run: failed', 'live', 'live')).toBe('🐝 last swarm run: failed')
+    expect(badgeLine('🐝 last swarm run: failed', 'live', 'live')).not.toContain('live')
+    expect(badgeLine('🐝 last swarm run: completed', 'live', 'live')).toBe('🐝 last swarm run: completed')
+  })
+
+  it('keeps degraded-stream and error suffixes visible', () => {
+    expect(badgeLine('🐝 last swarm run: failed', 'reconnecting', 'reconnecting · last snapshot'))
+      .toBe('🐝 last swarm run: failed · reconnecting · last snapshot')
+    expect(badgeLine('🐝 last swarm run: failed', 'live', 'live', 'Board update failed: x'))
+      .toBe('🐝 last swarm run: failed · Board update failed: x')
+  })
+})
+

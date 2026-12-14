@@ -38,6 +38,8 @@ export interface SwarmConfig {
   /** New-policy model work ceiling, independent of heartbeat liveness; 0 disables. */
   maxAttemptSeconds?: number
   evidenceTimeoutMs: number
+  /** Duty-table `agentPreset` ids whose roles are read-only (dictate, never write). */
+  readOnlyPresets: string[]
 }
 
 export const Config = Schema.object({
@@ -105,5 +107,15 @@ export const Config = Schema.object({
   ),
   maxSubagentDepth: Schema.natural().default(1).min(0).max(8).description(
     'Absolute delegation-depth cap. 1 permits task agents but no grandchildren; 0 disables the bound.',
+  ),
+  readOnlyPresets: Schema.array(Schema.string()).default([
+    'swarm-architect',
+    'swarm-planner',
+    'swarm-reviewer',
+    'swarm-security',
+  ]).description(
+    'Duty-table agentPreset ids whose roles are read-only: they get the no-J10 prompt, no plan file, '
+    + 'and tasks for them may not declare evidence.commands. Empty disables the per-role rule '
+    + '(the run authority still governs the sandbox).',
   ),
 })

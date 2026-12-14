@@ -18,4 +18,11 @@ describe('config schema', () => {
     expect(parsed.maxConcurrent).toBe(8)
     expect(parsed.storageDir).toBe('D:/tmp/swarm-test')
   })
+
+  it('defaults readOnlyPresets to the four read-only role presets and accepts a custom list', () => {
+    const parsed = Config({} as SwarmConfig)
+    expect(parsed.readOnlyPresets).toEqual(['swarm-architect', 'swarm-planner', 'swarm-reviewer', 'swarm-security'])
+    const custom = Config({ readOnlyPresets: ['custom-readonly'] } as Partial<SwarmConfig> as SwarmConfig)
+    expect(custom.readOnlyPresets).toEqual(['custom-readonly'])
+  })
 })

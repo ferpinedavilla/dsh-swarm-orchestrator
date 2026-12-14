@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { RoleConfig, Run, Task } from '../src/domain/types.js'
-import { FAST_FAILURE_MS, spawnTaskAgent, type SpawnDeps } from '../src/dispatch/spawn.js'
+import { FAST_FAILURE_MS, isExhaustingCandidateFailure, isFlexCandidate, spawnTaskAgent, type SpawnDeps } from '../src/dispatch/spawn.js'
 import { classifyLlmFailure, structuredFailure, type FailureKind } from '../src/failures.js'
 
 type FailureFacts = NonNullable<Parameters<typeof classifyLlmFailure>[0]>
@@ -120,7 +120,7 @@ describe('typed spawn failures take precedence over fast-empty timing', () => {
   afterEach(() => { vi.restoreAllMocks() })
 
   it.each([
-    { code: 'AUTH', status: 401 }, { code: 'CONFIG' }, { code: 'QUOTA', status: 429 },
+    { code: 'AUTH', status: 401 }, { code: 'CONFIG' },
     { code: 'RATE_LIMIT', status: 429, providerRetryAfterMs: 3210 },
     { code: 'SERVER', status: 503 }, { code: 'CANCELLED' }, { code: 'UNKNOWN' },
   ])('does not lower effort or rotate candidates for typed %j, even in legacy fast-empty mode', async (facts) => {
@@ -185,7 +185,7 @@ describe('typed spawn failures take precedence over fast-empty timing', () => {
     expect(rig.disposed).toEqual(['child-1'])
   })
 
-  it.each([{ code: 'AUTH', status: 401 }, { code: 'CONFIG' }, { code: 'QUOTA', status: 429 }, { code: 'CANCELLED' }])('honors typed start rejection %j before misleading model-unavailability text', async (facts) => {
+  it.each([{ code: 'AUTH', status: 401 }, { code: 'CONFIG' }, { code: 'CANCELLED' }])('honors typed start rejection %j before misleading model-unavailability text', async (facts) => {
     const error = Object.assign(new Error('provider unavailable; model not found; UNSUPPORTED_REASONING_EFFORT'), facts)
     const start = vi.fn<SpawnDeps['start']>(async () => { throw error })
     const fallback = vi.fn()
@@ -214,3 +214,115 @@ describe('typed spawn failures take precedence over fast-empty timing', () => {
     expect(rig.disposed).toEqual(['child-1'])
   })
 })
+
+describe('T2.2: exhausting failures walk the candidate chain once per attempt', () => {
+  const flexCandidates = [
+    { provider: 'fake-primary', model: 'model-a' },
+    { provider: 'neuralwatt-flex', model: 'glm-5.3-flex' },
+  ]
+
+  it('classifies quota and only flex TIMEOUT as exhausting a candidate', () => {
+    const quota = classifyLlmFailure({ code: 'QUOTA', status: 429 })
+    const timeout = classifyLlmFailure({ code: 'TIMEOUT' })
+    const rateLimit = classifyLlmFailure({ code: 'RATE_LIMIT', status: 429 })
+    const flex = flexCandidates[1]
+    expect(isFlexCandidate(flex)).toBe(true)
+    expect(isFlexCandidate(flexCandidates[0])).toBe(false)
+    expect(isExhaustingCandidateFailure(quota, flexCandidates[0])).toBe(true)
+    expect(isExhaustingCandidateFailure(rateLimit, flexCandidates[0])).toBe(false)
+    expect(isExhaustingCandidateFailure(timeout, flexCandidates[0])).toBe(false)
+    expect(isExhaustingCandidateFailure(timeout, flex)).toBe(true)
+    expect(isExhaustingCandidateFailure(undefined, flex)).toBe(false)
+  })
+
+  it('a quota failure on the primary tries the fallback in the same attempt and succeeds', async () => {
+    const failure = classifyLlmFailure({ code: 'QUOTA', status: 429 })
+    const rig = fakeChildren((index) => index === 0 ? { ...emptyError, diagnostic: 'quota exhausted' } : completed)
+    const fallback = vi.fn()
+    const result = await spawnTaskAgent(rig.deps, {
+      ...defaults(),
+      candidates,
+      initialEffort: 'max',
+      failureForChild: (id) => id === 'child-1' ? failure : undefined,
+      onFallback: fallback,
+    })
+    expect(result).toMatchObject({ ok: true, provider: 'fake-fallback', model: 'model-b' })
+    expect(attempted(rig.calls)).toEqual([
+      ['fake-primary', 'model-a', 'max'],
+      ['fake-fallback', 'model-b', 'max'],
+    ])
+    expect(fallback).toHaveBeenCalledWith(candidates[0], candidates[1], 'quota')
+    expect(fallback).toHaveBeenCalledTimes(1)
+  })
+
+  it('a quota failure on every candidate marks the chain exhausted instead of retrying the primary', async () => {
+    const failure = classifyLlmFailure({ code: 'QUOTA', status: 429 })
+    const rig = fakeChildren(() => ({ ...emptyError, diagnostic: 'quota exhausted' }))
+    const fallback = vi.fn()
+    const result = await spawnTaskAgent(rig.deps, {
+      ...defaults(),
+      candidates,
+      initialEffort: 'max',
+      failureForChild: () => failure,
+      onFallback: fallback,
+    })
+    expect(result).toMatchObject({ ok: false, failure, provider: 'fake-fallback', model: 'model-b', chainExhausted: true })
+    expect(rig.calls).toHaveLength(2)
+    expect(fallback).toHaveBeenCalledWith(candidates[0], candidates[1], 'quota')
+    expect(fallback).toHaveBeenLastCalledWith(candidates[1], undefined, 'quota')
+  })
+
+  it('quota on a start rejection also falls through to the next candidate', async () => {
+    const error = Object.assign(new Error('provider quota exhausted'), { code: 'QUOTA', status: 429 })
+    const start = vi.fn<SpawnDeps['start']>()
+      .mockRejectedValueOnce(error)
+      .mockImplementationOnce(async () => ({
+        id: 'child-2',
+        result: Promise.resolve(completed),
+        dispose: async () => {},
+      }))
+    const fallback = vi.fn()
+    const result = await spawnTaskAgent({ start }, { ...defaults(), candidates, initialEffort: 'max', onFallback: fallback })
+    expect(result).toMatchObject({ ok: true, provider: 'fake-fallback', model: 'model-b' })
+    expect(start).toHaveBeenCalledTimes(2)
+    expect(fallback).toHaveBeenCalledWith(candidates[0], candidates[1], 'quota')
+  })
+
+  it('a flex TIMEOUT exhausts that candidate and the chain without looping through effort rungs', async () => {
+    const quota = classifyLlmFailure({ code: 'QUOTA', status: 429 })
+    const timeout = classifyLlmFailure({ code: 'TIMEOUT' })
+    const rig = fakeChildren(() => emptyError)
+    const fallback = vi.fn()
+    const result = await spawnTaskAgent(rig.deps, {
+      ...defaults(),
+      candidates: flexCandidates,
+      initialEffort: 'max',
+      effortRungs: ['high', undefined],
+      legacyEffortHeuristic: true,
+      failureForChild: (id) => id === 'child-1' ? quota : timeout,
+      onFallback: fallback,
+    })
+    expect(result).toMatchObject({ ok: false, failure: timeout, provider: 'neuralwatt-flex', model: 'glm-5.3-flex', chainExhausted: true })
+    // Primary once, flex once. No retry of the flex candidate via the effort
+    // ladder and no second pass over either candidate.
+    expect(rig.calls).toHaveLength(2)
+    expect(fallback).toHaveBeenCalledWith(candidates[0], flexCandidates[1], 'quota')
+    expect(fallback).toHaveBeenLastCalledWith(flexCandidates[1], undefined, 'timeout')
+  })
+
+  it('keeps RATE_LIMIT fallback failures as normal transient retries, not chain exhaustion', async () => {
+    const quota = classifyLlmFailure({ code: 'QUOTA', status: 429 })
+    const rateLimit = classifyLlmFailure({ code: 'RATE_LIMIT', status: 429 })
+    const rig = fakeChildren(() => emptyError)
+    const result = await spawnTaskAgent(rig.deps, {
+      ...defaults(),
+      candidates,
+      initialEffort: 'max',
+      failureForChild: (id) => id === 'child-1' ? quota : rateLimit,
+    })
+    expect(result).toMatchObject({ ok: false, failure: rateLimit, provider: 'fake-fallback', model: 'model-b' })
+    expect(result.chainExhausted).toBeUndefined()
+    expect(rig.calls).toHaveLength(2)
+  })
+})
+

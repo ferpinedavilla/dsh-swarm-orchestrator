@@ -11,7 +11,7 @@ import { SwarmTab } from './SwarmTab'
 import { SwarmSettingsSection } from './SwarmSettingsSection'
 import { SwarmHeaderButton } from './SwarmHeaderButton'
 import { SwarmDispatchCard } from './ToolDispatchCard'
-import { badgeView, type BadgeLabels } from './badge'
+import { badgeLine, badgeView, type BadgeLabels } from './badge'
 import { setFacesGetter, type LegacyApiLike, type RemoteLike } from './catalog'
 import { boardStore, type Board } from './board-store'
 import { initLocale, setLocaleService, t, type LocaleLike } from './locale'
@@ -175,8 +175,12 @@ export function apply(ctx: ClientContext): (() => void) | void {
         status: statusWord,
       }
       const view = badgeView(board?.runs, labels)
-      const freshness = t(`sync.${latestSync}`)
-      badge.textContent = [view.text || t('header.title'), freshness, latestError === null ? '' : t('board.refreshError', { error: latestError })].filter(Boolean).join(' · ')
+      badge.textContent = badgeLine(
+        view.text || t('header.title'),
+        latestSync,
+        t(`sync.${latestSync}`),
+        latestError === null ? '' : t('board.refreshError', { error: latestError }),
+      )
       const alert = view.alert || latestError !== null || (latestSync !== 'live' && latestSync !== 'snapshot')
       badge.className = alert ? 'dsh-swarm-badge alert' : 'dsh-swarm-badge'
       badge.setAttribute('role', latestError === null ? 'status' : 'alert')

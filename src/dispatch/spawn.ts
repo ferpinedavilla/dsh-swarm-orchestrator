@@ -17,11 +17,16 @@ export interface PromptContext {
   planPath?: string
   /** Bounded summaries of this task's declared, completed prerequisites. */
   dependencyHandoffs?: string[]
+  /** True when the duty-table role's agentPreset is listed in readOnlyPresets. */
+  readOnly?: boolean
 }
 
 /** The prompt every task agent receives: role framing + task + report contract. */
 export function buildTaskPrompt(run: Run, task: Task, role: RoleConfig, context: PromptContext = {}): string {
-  const readOnly = run.dispatch?.authority?.sandbox.mode === 'read-only'
+  // Read-only is a property of the ROLE (its agent preset), not only of the
+  // run authority that happened to dispatch it: a lead with workspace-write
+  // authority can still dispatch an architect/planner/reviewer role.
+  const readOnly = context.readOnly === true || run.dispatch?.authority?.sandbox.mode === 'read-only'
   return [
     `# Swarm task: ${task.subject}`,
     '',
@@ -58,7 +63,7 @@ export function buildTaskPrompt(run: Run, task: Task, role: RoleConfig, context:
     ...(task.writes !== undefined && task.writes.length > 0
       ? [`Advisory write scope (not a filesystem lock): ${task.writes.join(', ')} — do not modify files outside this list.`]
       : []),
-    ...(context.planPath !== undefined
+    ...(context.planPath !== undefined && !readOnly
       ? [`The refined plan of record for THIS run is \`${context.planPath}\` in the workspace root. Read that exact artifact, not a sibling run's PLAN-* file; explain any deviation in your summary.`]
       : []),
     ...((context.dependencyHandoffs?.length ?? 0) > 0
@@ -111,9 +116,11 @@ export function buildTaskPrompt(run: Run, task: Task, role: RoleConfig, context:
     '- Work only within this task\'s scope; parallel agents own everything else.',
     '- Verify your own work before finishing (run the checks that exist for what you changed).',
     '- Post a `swarm_report` progress note at least every ~10 minutes or at each milestone, prefixed `progress:`, `blocker:`, or `done:`.',
-    '- Finish with a concise final summary: what changed, where, and how it was verified.',
+    ...(readOnly
+      ? ['- Finish with the complete requested artifact in your final response.']
+      : ['- Finish with a concise final summary: what changed, where, and how it was verified.']),
     '',
-    ...(readOnly ? ['The workspace is read-only. Return your verified result in the final response. Omit the on-disk task report.'] : [
+    ...(readOnly ? ['The workspace is read-only. Do not write files. Return the complete requested artifact in your final response; the dispatcher takes the result from that message and the review gate.'] : [
       '## Mandatory final action — write your task report (J10)',
       `As the LAST thing you do, write \`${taskReportRelPath(task.id, run.id, task.attemptId)}\` (relative to the workspace) containing JSON:`,
       '```json',
@@ -139,7 +146,8 @@ export function taskReportRelPath(taskId: string, runId?: string, attemptId?: st
 }
 
 /** Prompt for the review agent judging a completed task's output. */
-export function buildReviewPrompt(run: Run, task: Task, reviewerRole: RoleConfig): string {
+export function buildReviewPrompt(run: Run, task: Task, reviewerRole: RoleConfig, opts: { readOnly?: boolean } = {}): string {
+  const readOnly = opts.readOnly === true || run.dispatch?.authority?.sandbox.mode === 'read-only'
   return [
     `# Swarm review: ${task.subject}`,
     '',
@@ -164,19 +172,25 @@ export function buildReviewPrompt(run: Run, task: Task, reviewerRole: RoleConfig
           '',
         ]
       : []),
-    ...(task.evidence !== undefined || task.summary !== undefined
+    ...(readOnly
       ? [
-          '## Where to start verifying',
-          `- The task agent's own report: \`${taskReportRelPath(task.id, run.id, task.attemptId)}\` — read it, then verify its claims in the workspace rather than trusting it.`,
-          ...(task.evidence?.commands ?? []).length > 0 ? ['- Re-run the evidence commands above from the workspace root.'] : [],
+          '## Final response contract',
+          'The workspace is read-only: do not write files. Return the complete review in your final response, ending with the required VERDICT line.',
           '',
         ]
-      : []),
+      : task.evidence !== undefined || task.summary !== undefined
+        ? [
+            '## Where to start verifying',
+            `- The task agent's own report: \`${taskReportRelPath(task.id, run.id, task.attemptId)}\` — read it, then verify its claims in the workspace rather than trusting it.`,
+            ...(task.evidence?.commands ?? []).length > 0 ? ['- Re-run the evidence commands above from the workspace root.'] : [],
+            '',
+          ]
+        : []),
     '## Your job',
     'Inspect the claimed work in the workspace. Check it actually fulfils the task brief and is sound.',
     task.reviewFeedback !== undefined ? `This task already went through ${task.reviews ?? 0} review round(s); the previous feedback was: ${task.reviewFeedback}` : '',
     '',
-    'Answer with a short assessment, then end your reply with EXACTLY one line:',
+    readOnly ? 'Answer with your complete assessment, then end your reply with EXACTLY one line:' : 'Answer with a short assessment, then end your reply with EXACTLY one line:',
     'VERDICT: APPROVE   (work is acceptable)',
     'or',
     'VERDICT: REJECT    (work is unacceptable — explain precisely what must change)',
@@ -257,6 +271,8 @@ export interface SpawnOutcome {
   model?: string
   childSessionId?: string
   failure?: ClassifiedFailure
+  /** Every candidate in the chain was exhausted by a terminal candidate failure (quota, or a flex TIMEOUT). */
+  chainExhausted?: boolean
 }
 
 export interface SpawnDeps {
@@ -296,6 +312,29 @@ export interface SpawnDeps {
 export const FAST_FAILURE_MS = 10_000
 
 /**
+ * A flex candidate is one routed through a flex provider/model (for example
+ * `neuralwatt-flex/glm-5.3-flex`). Its client side idle timeout is the 3-min
+ * `streamIdleTimeoutMs`, so a TIMEOUT means that candidate is exhausted for
+ * this attempt: try the next candidate instead of looping on the same one
+ * for every retry.
+ */
+export function isFlexCandidate(candidate: { provider: string; model: string }): boolean {
+  return /flex/i.test(candidate.provider) || /flex/i.test(candidate.model)
+}
+
+/**
+ * A candidate failure that exhausts the candidate for this attempt: provider
+ * quota (a different candidate may still work) or a flex TIMEOUT. The existing
+ * classifier's kinds/codes are the source of truth; RATE_LIMIT and other
+ * transient errors keep their normal retry behavior.
+ */
+export function isExhaustingCandidateFailure(failure: ClassifiedFailure | undefined, candidate: { provider: string; model: string }): boolean {
+  if (failure === undefined) return false
+  if (failure.kind === 'quota') return true
+  return isFlexCandidate(candidate) && failure.kind === 'transient' && failure.code.toUpperCase() === 'TIMEOUT'
+}
+
+/**
  * Run one task agent through the spawn provider with the role's model
  * candidate chain: primary first, silent fallback on model unavailability.
  */
@@ -322,11 +361,13 @@ export async function spawnTaskAgent(
     workspace?: string
     planPath?: string
     dependencyHandoffs?: string[]
+    /** T2.1: true when the role's agentPreset is in Swarm's readOnlyPresets. */
+    readOnlyRole?: boolean
     /** Check the actual provider/model pair, including fallback candidates and ladder rungs. */
     preflightEffort?: (candidate: { provider: string; model: string }, effort: string | undefined) => string | undefined
     onCandidateStarted?: (childSessionId: string, candidate: { provider: string; model: string }, effort: string | undefined) => void
     onReserved?: (childSessionId: string, effort: string | undefined) => void
-    onFallback?: (failed: { provider: string; model: string }, next: { provider: string; model: string } | undefined) => void
+    onFallback?: (failed: { provider: string; model: string }, next: { provider: string; model: string } | undefined, reason?: 'unavailable' | 'quota' | 'timeout') => void
     onStarted?: (childSessionId: string) => void
     onSettled?: (childSessionId: string) => void
     /** Failed cleanup is not proof of quiescence; the scheduler retains this holder. */
@@ -349,7 +390,7 @@ export async function spawnTaskAgent(
     onEffortRung?: (childSessionId: string, effort: string) => void
   },
 ): Promise<SpawnOutcome> {
-  const prompt = opts.prompt ?? buildTaskPrompt(opts.run, opts.task, opts.role, { priorNotes: opts.priorNotes, evidence: opts.evidence, workspace: opts.workspace, planPath: opts.planPath, dependencyHandoffs: opts.dependencyHandoffs })
+  const prompt = opts.prompt ?? buildTaskPrompt(opts.run, opts.task, opts.role, { priorNotes: opts.priorNotes, evidence: opts.evidence, workspace: opts.workspace, planPath: opts.planPath, dependencyHandoffs: opts.dependencyHandoffs, readOnly: opts.readOnlyRole })
   const chain = opts.candidates.length > 0 ? opts.candidates : [{ provider: '', model: '' }]
   let lastReason = 'no model candidates'
   let lastProvider: string | undefined
@@ -418,7 +459,20 @@ export async function spawnTaskAgent(
         if (reserved !== undefined) opts.onSettled?.(reserved)
         lastReason = String(err instanceof Error ? err.message : err)
         const failure = structuredFailure(err)
-        if (failure !== undefined && ['permanent', 'quota', 'cancelled', 'effort'].includes(failure.kind)) return { ok: false, reason: lastReason, failure }
+        // A quota rejection (or a flex TIMEOUT) exhausts THIS candidate for the
+        // attempt; the next candidate in the role's chain still gets its chance
+        // before the task pauses or holds for a human. A single-candidate pass
+        // (the effort retry) must never advance the A6 rotation.
+        if (failure !== undefined && isExhaustingCandidateFailure(failure, candidate)) {
+          if (only === undefined) {
+            const next = chain[chain.indexOf(candidate) + 1]
+            opts.onFallback?.(candidate, next, failure.kind === 'quota' ? 'quota' : 'timeout')
+            if (next !== undefined) continue
+            return { ok: false, reason: lastReason, failure, chainExhausted: true }
+          }
+          return { ok: false, reason: lastReason, failure }
+        }
+        if (failure !== undefined && ['permanent', 'cancelled', 'effort'].includes(failure.kind)) return { ok: false, reason: lastReason, failure }
         if (isModelUnavailableError(err)) {
           // The chain walk belongs to a full pass only: a single-candidate pass
           // (the effort retry) must never advance the A6 rotation.
@@ -456,10 +510,24 @@ export async function spawnTaskAgent(
         }
         const failure = opts.failureForChild?.(run.id) ?? (result.stopReason === 'aborted' ? classifyLlmFailure(undefined, true) : undefined)
         lastFailureWasFast = opts.legacyEffortHeuristic === true && failure === undefined && outputText(result.output).length === 0 && Date.now() - startedAt < FAST_FAILURE_MS
-        return { ok: false, stopReason: result.stopReason, ...(failure !== undefined ? { failure } : {}), reason: result.diagnostic ?? failure?.code ?? `child stopped: ${result.stopReason}`, provider: lastProvider, model: lastModel, childSessionId: run.id }
+        const failureOutcome: SpawnOutcome = { ok: false, stopReason: result.stopReason, ...(failure !== undefined ? { failure } : {}), reason: result.diagnostic ?? failure?.code ?? `child stopped: ${result.stopReason}`, provider: lastProvider, model: lastModel, childSessionId: run.id }
+        if (failure !== undefined && isExhaustingCandidateFailure(failure, candidate) && only === undefined) {
+          const next = chain[chain.indexOf(candidate) + 1]
+          opts.onFallback?.(candidate, next, failure.kind === 'quota' ? 'quota' : 'timeout')
+          if (next !== undefined) continue
+          return { ...failureOutcome, chainExhausted: true }
+        }
+        return failureOutcome
       } catch (err) {
         const failure = opts.failureForChild?.(run.id) ?? structuredFailure(err) ?? (opts.signal.aborted ? classifyLlmFailure(undefined, true) : undefined)
-        return { ok: false, reason: String(err instanceof Error ? err.message : err), ...(failure !== undefined ? { failure } : {}), provider: lastProvider, model: lastModel, childSessionId: run.id }
+        const failureOutcome: SpawnOutcome = { ok: false, reason: String(err instanceof Error ? err.message : err), ...(failure !== undefined ? { failure } : {}), provider: lastProvider, model: lastModel, childSessionId: run.id }
+        if (failure !== undefined && isExhaustingCandidateFailure(failure, candidate) && only === undefined) {
+          const next = chain[chain.indexOf(candidate) + 1]
+          opts.onFallback?.(candidate, next, failure.kind === 'quota' ? 'quota' : 'timeout')
+          if (next !== undefined) continue
+          return { ...failureOutcome, chainExhausted: true }
+        }
+        return failureOutcome
       } finally {
         if (abort !== undefined) opts.signal.removeEventListener('abort', abort)
         try { await dispose() }
@@ -474,6 +542,10 @@ export async function spawnTaskAgent(
   const first = await runPass(undefined, undefined, true)
   const firstWasFast = lastFailureWasFast
   const failedCandidate = chain.find((candidate) => candidate.provider === first.provider && candidate.model === first.model) ?? chain[0]
+  // The whole chain already failed with exhausting candidate failures (quota or
+  // a flex TIMEOUT): retrying the same candidate through the effort ladder
+  // would waste another full flex timeout and multiply the wait.
+  if (!first.ok && first.chainExhausted === true) return first
   // Legacy callers without a ladder get one bounded no-pin pass. A configured
   // ladder must run its lower rungs FIRST; do not prematurely drop the pin.
   if (!first.ok && (opts.effortRungs?.length ?? 0) === 0 && effortMismatch(first)) {

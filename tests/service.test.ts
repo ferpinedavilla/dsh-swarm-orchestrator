@@ -98,6 +98,8 @@ class FakeSubagents {
   readonly signals: Array<AbortSignal | undefined> = []
   /** Throw a quota-class error for this many upcoming calls (A3). */
   quotaCount = 0
+  /** Scripted TYPED failures thrown on every start for a model id (T2.2 fixtures). */
+  typedFailureByModel = new Map<string, { code: string; status?: number }>()
   /** Throw a provider-class error on the first call only (A6 rotation). */
   failOnce = false
   /**
@@ -134,6 +136,14 @@ class FakeSubagents {
     const call = request as unknown as StartCall
     const index = this.calls.length
     this.calls.push(call)
+    const modelId = call.agentOptions?.model
+    const scriptedFailure = modelId !== undefined ? this.typedFailureByModel.get(modelId) : undefined
+    if (scriptedFailure !== undefined) {
+      throw Object.assign(new Error(`provider ${scriptedFailure.code}`), {
+        code: scriptedFailure.code,
+        ...(scriptedFailure.status !== undefined ? { status: scriptedFailure.status } : {}),
+      })
+    }
     if (this.unavailableCount > 0) {
       this.unavailableCount -= 1
       throw new Error('no adapter registered for provider zai')
@@ -207,6 +217,21 @@ class FakeSubagents {
       id,
       result: Promise.resolve(settleWith),
       dispose: async () => {},
+    }
+  }
+
+  /**
+   * T2.1: expose the newer activation host contract. The legacy `start` path
+   * rejects role agentPresets; tests about role presets opt in to this shape.
+   */
+  supportAgentPresets(): void {
+    const self = this as unknown as {
+      startActivation?: (request: StartCall & { childId: string }) => Promise<{ childId: string; result: Promise<unknown>; dispose: () => Promise<void> }>
+    }
+    const start = this.start.bind(this)
+    self.startActivation = async (request) => {
+      const run = await start('spawn', request as never) as { result: Promise<unknown>; dispose: () => Promise<void> }
+      return { childId: request.childId, result: run.result, dispose: run.dispose }
     }
   }
 
@@ -1393,6 +1418,227 @@ describe('swarm service (integration, fake subagents)', () => {
 
     service.resumeRun(result.runId)
     await waitFor(() => service.snapshot().runs.find((r) => r.id === result.runId)?.status === 'completed', 5000, 'run completes after resume')
+  })
+
+  it('T2.2: a primary quota failure tries the next candidate in the same attempt and completes on it', async () => {
+    const { ctx, service, fake, dir } = await bootSwarm({ readOnlyPresets: ['swarm-readonly-test'] })
+    contexts.push(ctx)
+    dirs.push(dir)
+    fake.typedFailureByModel.set('glm-5.3', { code: 'QUOTA', status: 429 })
+    const table = structuredClone(service.duty.get())
+    table.roles.builder = {
+      ...table.roles.builder,
+      provider: 'zai', model: 'glm-5.3',
+      fallbacks: [{ provider: 'other', model: 'fallback-model' }],
+    }
+    service.setDutyTable(table, 'test')
+
+    const result = service.dispatch({
+      title: 'quota fallback demo',
+      spec: 's',
+      tasks: [{ id: 'a', subject: 'A', description: 'd', role: 'builder' }],
+    }, makeDispatcher() as never)
+    service.endorse(result.runId)
+
+    await waitFor(() => service.snapshot().runs.find((r) => r.id === result.runId)?.status === 'completed', 5000, 'run completes on the fallback')
+    // Primary first, fallback second: the exhausted primary is never retried before the fallback.
+    expect(fake.calls.map((call) => call.agentOptions?.model)).toEqual(['glm-5.3', 'fallback-model'])
+    const fallbacks = service.events.all().filter((event) => event.runId === result.runId && event.kind === 'task/model-fallback')
+    expect(fallbacks).toHaveLength(1)
+    expect(fallbacks[0].data).toMatchObject({ provider: 'other', model: 'fallback-model', reason: 'quota' })
+  })
+
+  it('T2.2: with every candidate exhausted by quota the run pauses only after the chain is walked', async () => {
+    const { ctx, service, fake, dir } = await bootSwarm({ maxRetries: 5 })
+    contexts.push(ctx)
+    dirs.push(dir)
+    fake.typedFailureByModel.set('glm-5.3', { code: 'QUOTA', status: 429 })
+    fake.typedFailureByModel.set('fallback-model', { code: 'QUOTA', status: 429 })
+    const table = structuredClone(service.duty.get())
+    table.roles.builder = {
+      ...table.roles.builder,
+      provider: 'zai', model: 'glm-5.3',
+      fallbacks: [{ provider: 'other', model: 'fallback-model' }],
+    }
+    service.setDutyTable(table, 'test')
+
+    const result = service.dispatch({
+      title: 'quota exhausted demo',
+      spec: 's',
+      tasks: [{ id: 'a', subject: 'A', description: 'd', role: 'builder' }],
+    }, makeDispatcher() as never)
+    service.endorse(result.runId)
+
+    await waitFor(() => service.snapshot().runs.find((r) => r.id === result.runId)?.status === 'paused', 5000, 'run pauses after chain exhaustion')
+    const paused = service.snapshot().runs.find((r) => r.id === result.runId)!
+    expect(paused.pauseReason).toMatch(/QUOTA/)
+    expect(fake.calls.map((call) => call.agentOptions?.model)).toEqual(['glm-5.3', 'fallback-model'])
+    // No hidden retry after the pause.
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    expect(fake.calls).toHaveLength(2)
+    const failed = service.events.all().filter((event) => event.runId === result.runId && event.kind === 'task/failed')
+    expect(failed.at(-1)?.data).toMatchObject({ chainExhausted: true, humanHold: true, retry: false })
+  })
+
+  it('T2.2: quota plus a flex TIMEOUT pauses after one pass, without maxRetries repeating the 3-min timeout', async () => {
+    const { ctx, service, fake, dir } = await bootSwarm({ maxRetries: 5 })
+    contexts.push(ctx)
+    dirs.push(dir)
+    fake.typedFailureByModel.set('glm-5.3', { code: 'QUOTA', status: 429 })
+    fake.typedFailureByModel.set('glm-5.3-flex', { code: 'TIMEOUT' })
+    const table = structuredClone(service.duty.get())
+    table.roles.builder = {
+      ...table.roles.builder,
+      provider: 'zai', model: 'glm-5.3',
+      fallbacks: [{ provider: 'neuralwatt-flex', model: 'glm-5.3-flex' }],
+    }
+    service.setDutyTable(table, 'test')
+
+    const result = service.dispatch({
+      title: 'quota flex timeout demo',
+      spec: 's',
+      tasks: [{ id: 'a', subject: 'A', description: 'd', role: 'builder' }],
+    }, makeDispatcher() as never)
+    service.endorse(result.runId)
+
+    await waitFor(() => service.snapshot().runs.find((r) => r.id === result.runId)?.status === 'paused', 5000, 'run pauses after flex timeout exhaustion')
+    const paused = service.snapshot().runs.find((r) => r.id === result.runId)!
+    expect(paused.pauseReason).toMatch(/TIMEOUT/)
+    expect(fake.calls.map((call) => call.agentOptions?.model)).toEqual(['glm-5.3', 'glm-5.3-flex'])
+    await new Promise((resolve) => setTimeout(resolve, 120))
+    expect(fake.calls).toHaveLength(2)
+    const failed = service.events.all().filter((event) => event.runId === result.runId && event.kind === 'task/failed')
+    expect(failed.at(-1)?.data).toMatchObject({ chainExhausted: true, humanHold: true, retry: false, failure: { code: 'TIMEOUT', kind: 'transient' } })
+  })
+
+  it('T2.1: a read-only role preset suppresses J10 and plan prompting without changing the run authority', async () => {
+    const { ctx, service, fake, dir } = await bootSwarm({ readOnlyPresets: ['swarm-readonly-test'] })
+    fake.supportAgentPresets()
+    contexts.push(ctx)
+    dirs.push(dir)
+    const table = structuredClone(service.duty.get())
+    table.roles.builder = { ...table.roles.builder, agentPreset: 'swarm-readonly-test' }
+    service.setDutyTable(table, 'test')
+
+    const result = service.dispatch({
+      title: 'readonly prompt demo',
+      spec: 's',
+      tasks: [{ id: 'a', subject: 'A', description: 'd', role: 'builder' }],
+    }, makeDispatcher() as never)
+    const run = service.snapshot().runs.find((r) => r.id === result.runId)!
+    // The role criterion must not rewrite the captured authority.
+    expect(run.dispatch?.authority?.sandbox.mode).toBe('workspace-write')
+    service.endorse(result.runId)
+
+    await waitFor(() => fake.calls.length >= 1, 5000, 'read-only child started')
+    const prompt = fake.calls[0].prompt.map((block) => block.text).join('\n')
+    expect(prompt).toContain('The workspace is read-only. Do not write files.')
+    expect(prompt).toContain('Return the complete requested artifact in your final response')
+    expect(prompt).not.toContain('Mandatory final action')
+    expect(prompt).not.toContain('J10')
+    expect(prompt).not.toContain('task report')
+    expect(prompt).not.toContain('The refined plan of record')
+    await waitFor(() => service.snapshot().runs.find((r) => r.id === result.runId)?.status === 'completed', 5000, 'read-only run completes')
+  })
+
+  it('T2.1: a read-only architect role gets no plan file even under workspace-write authority', async () => {
+    const { ctx, service, fake, dir } = await bootSwarm({ requireArchitectReview: true, readOnlyPresets: ['swarm-architect'] })
+    fake.supportAgentPresets()
+    contexts.push(ctx)
+    dirs.push(dir)
+    const table = structuredClone(service.duty.get())
+    table.roles.architect = { ...table.roles.architect, agentPreset: 'swarm-architect' }
+    service.setDutyTable(table, 'test')
+
+    const result = service.dispatch({
+      title: 'readonly architect plan demo',
+      spec: 's',
+      tasks: [{ id: 'a', subject: 'A', description: 'd', role: 'builder' }],
+    }, makeDispatcher() as never)
+    const run = service.snapshot().runs.find((r) => r.id === result.runId)!
+    expect(run.dispatch?.authority?.sandbox.mode).toBe('workspace-write')
+    service.endorse(result.runId)
+
+    await waitFor(() => fake.calls.length >= 2, 5000, 'architect and builder children started')
+    await waitFor(() => service.snapshot().runs.find((r) => r.id === result.runId)?.status === 'completed', 5000, 'architect review run completes')
+    const snapshot = service.snapshot()
+    expect(snapshot.runs.find((r) => r.id === result.runId)?.planPath).toBeUndefined()
+    expect(snapshot.tasks.find((t) => t.runId === result.runId && t.role === 'architect')?.evidence).toBeUndefined()
+    const architectPrompt = fake.calls[0].prompt.map((block) => block.text).join('\n')
+    expect(architectPrompt).not.toContain('PLAN-')
+    expect(architectPrompt).not.toContain('Mandatory final action')
+    expect(architectPrompt).not.toContain('J10')
+    expect(architectPrompt).toContain('Return a concise refined plan in your final response')
+  })
+
+  it('T2.1: a writing role keeps the J10 task-report prompt', async () => {
+    const { ctx, service, fake, dir } = await bootSwarm({ readOnlyPresets: ['swarm-readonly-test'] })
+    fake.supportAgentPresets()
+    contexts.push(ctx)
+    dirs.push(dir)
+    const table = structuredClone(service.duty.get())
+    table.roles.builder = { ...table.roles.builder, agentPreset: 'swarm-writer' }
+    service.setDutyTable(table, 'test')
+
+    const result = service.dispatch({
+      title: 'writer prompt demo',
+      spec: 's',
+      tasks: [{ id: 'a', subject: 'A', description: 'd', role: 'builder' }],
+    }, makeDispatcher() as never)
+    service.endorse(result.runId)
+
+    await waitFor(() => fake.calls.length >= 1, 5000, 'writer child started')
+    const prompt = fake.calls[0].prompt.map((block) => block.text).join('\n')
+    expect(prompt).toContain('Mandatory final action')
+    expect(prompt).toContain('J10')
+  })
+
+  it('T2.1: evidence.commands on a read-only role is rejected before creating a run', async () => {
+    const { ctx, service, dir } = await bootSwarm({ readOnlyPresets: ['swarm-readonly-test'] })
+    contexts.push(ctx)
+    dirs.push(dir)
+    const table = structuredClone(service.duty.get())
+    table.roles.builder = { ...table.roles.builder, agentPreset: 'swarm-readonly-test' }
+    service.setDutyTable(table, 'test')
+    const before = service.snapshot().runs.length
+
+    expect(() => service.dispatch({
+      title: 'readonly evidence demo',
+      spec: 's',
+      tasks: [{ id: 'a', subject: 'A', description: 'd', role: 'builder', evidence: { commands: ['echo should-not-run'] } }],
+    }, makeDispatcher() as never)).toThrow(/evidence\.commands is not allowed for a read-only role/)
+    expect(() => service.dispatch({
+      title: 'readonly evidence demo',
+      spec: 's',
+      tasks: [{ id: 'a', subject: 'A', description: 'd', role: 'builder', evidence: { commands: ['echo should-not-run'] } }],
+    }, makeDispatcher() as never)).toThrow(/read-only role "builder"/)
+    expect(service.snapshot().runs.length).toBe(before)
+  })
+
+  it('T2.1: a read-only reviewer is asked for the full review in its final response, not a task report', async () => {
+    const { ctx, service, fake, dir } = await bootSwarm({ readOnlyPresets: ['swarm-readonly-test'] })
+    fake.supportAgentPresets()
+    contexts.push(ctx)
+    dirs.push(dir)
+    const table = structuredClone(service.duty.get())
+    table.roles.reviewer = { ...table.roles.reviewer, agentPreset: 'swarm-readonly-test' }
+    service.setDutyTable(table, 'test')
+    fake.script = { 1: 'Checked the work.\nVERDICT: APPROVE' }
+
+    const result = service.dispatch({
+      title: 'readonly review demo',
+      spec: 's',
+      tasks: [{ id: 'a', subject: 'A', description: 'd', role: 'builder', reviewBy: 'reviewer' }],
+    }, makeDispatcher() as never)
+    service.endorse(result.runId)
+
+    await waitFor(() => fake.calls.length >= 2, 5000, 'reviewer child started')
+    const reviewPrompt = fake.calls[1].prompt.map((block) => block.text).join('\n')
+    expect(reviewPrompt).toContain('Final response contract')
+    expect(reviewPrompt).toContain('Return the complete review in your final response')
+    expect(reviewPrompt).not.toContain("The task agent's own report")
+    expect(reviewPrompt).not.toContain('.dsh-swarm/run-')
+    await waitFor(() => service.snapshot().runs.find((r) => r.id === result.runId)?.status === 'completed', 5000, 'reviewed run completes')
   })
 
   it('retry prompts carry prior-attempt notes and the resume rule', async () => {

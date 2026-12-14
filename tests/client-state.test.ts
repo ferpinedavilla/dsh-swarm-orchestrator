@@ -13,6 +13,7 @@ import { EN_DICT, ZH_DICT, t } from '../client/locale.js'
 import { isHostStale } from '../client/version.js'
 import { SwarmTab } from '../client/SwarmTab.js'
 import { RuntimeSettings } from '../client/RuntimeSettings.js'
+import { dispatchCardLabelKey } from '../client/ToolDispatchCard.js'
 
 const role: BoardRole = { id: 'builder', label: 'Builder', description: 'Build', provider: 'p', model: 'old', fallbacks: [] }
 const run: BoardRun = { id: 'run-a', title: 'A', spec: 'Spec', status: 'running', createdAt: 1, updatedAt: 2, taskIds: ['t'], dispatch: { cwd: 'D:\\Work\\A' } }
@@ -319,3 +320,24 @@ describe('honest review and common error/freshness display', () => {
     expect(source('ToolDispatchCard.tsx')).not.toContain("t('card.reviewedBy'")
   })
 })
+
+describe('T2.4: dispatch card status wording', () => {
+  it('only uses the live-progress label while the run can still be active', () => {
+    expect(dispatchCardLabelKey('running')).toBe('card.live')
+    expect(dispatchCardLabelKey('planning')).toBe('card.live')
+    for (const status of ['failed', 'completed', 'paused', 'aborted', 'awaiting-endorsement']) {
+      expect(dispatchCardLabelKey(status), status).not.toBe('card.live')
+    }
+    expect(dispatchCardLabelKey('failed')).toBe('card.viewRun')
+    expect(dispatchCardLabelKey(null)).toBe('card.runLink')
+  })
+
+  it('keeps the settled run text translated in en and zh without claiming live progress', () => {
+    expect(EN_DICT['card.live']).toContain('live progress')
+    expect(EN_DICT['card.viewRun']).not.toContain('live progress')
+    expect(ZH_DICT['card.viewRun']).toContain('Swarm')
+    expect(ZH_DICT['card.viewRun']).not.toContain('实时进度')
+    expect(source('ToolDispatchCard.tsx')).toContain('t(labelKey')
+  })
+})
+

@@ -73,6 +73,16 @@ function dotColor(status: string): string {
 
 type Translate = (key: string, vars?: Record<string, string | number>) => string
 
+/**
+ * T2.4: "live progress" is only accurate while the run can still be active.
+ * A failed/completed (or paused/unknown) run gets a neutral pointer to the tab.
+ */
+export function dispatchCardLabelKey(runStatus: string | null): 'card.live' | 'card.viewRun' | 'card.runLink' {
+  if (runStatus === 'running' || runStatus === 'planning') return 'card.live'
+  if (runStatus === null) return 'card.runLink'
+  return 'card.viewRun'
+}
+
 function statusLabel(tasks: LiveTask[], t: Translate): { text: string; live: boolean } {
   if (tasks.length === 0) return { text: t('card.queued'), live: false }
   if (tasks.some((task) => task.status === 'failed' || task.status === 'blocked' || (task.review !== undefined && ['exhausted', 'unavailable', 'invalidated'].includes(reviewState(task.review))))) return { text: t('card.needsAttention'), live: false }
@@ -120,6 +130,7 @@ export function SwarmDispatchCard({ block }: { block: ToolBlock }): JSX.Element 
   const runStatus = current?.status ?? null
   const dotTasks: LiveTask[] = current?.tasks ?? tasks.map((task) => ({ id: task.id ?? '?', status: 'pending' }))
   const progress = statusLabel(dotTasks, t)
+  const labelKey = dispatchCardLabelKey(runStatus)
 
   return (
     <div className="dsh-swarm-tvc">
@@ -131,7 +142,7 @@ export function SwarmDispatchCard({ block }: { block: ToolBlock }): JSX.Element 
       </div>
       {state === 'ok' && (
         <div className="dsh-swarm-tvc-meta">
-          {runId !== null ? <>{t('card.live', { runId, status: runStatus !== null ? statusT(runStatus) : '' })}</> : output}
+          {runId !== null ? <>{t(labelKey, { runId, status: runStatus !== null ? statusT(runStatus) : '' })}</> : output}
         </div>
       )}
       {runId !== null && <p role="status" className="dsh-swarm-dim">{t(`sync.${current?.sync ?? 'connecting'}`)}</p>}

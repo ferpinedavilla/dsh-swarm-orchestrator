@@ -43,6 +43,16 @@ const EN_DEFAULTS: Required<Omit<BadgeLabels, 'status'>> = {
 
 const ATTENTION = new Set(['failed', 'aborted'])
 
+/**
+ * Compose the global badge line. The board stream freshness is shown ONLY when
+ * it is not healthy `live`: concatenating "failed" with "live" made the pill
+ * read "last swarm run: failed · live", as if that run were still active.
+ */
+export function badgeLine(runText: string, sync: string, syncLabel: string, errorText = ''): string {
+  const freshness = sync === 'live' ? '' : syncLabel
+  return [runText, freshness, errorText].filter(Boolean).join(' · ')
+}
+
 export function badgeView(runs: readonly BadgeRun[] | undefined, labels?: BadgeLabels): BadgeView {
   if (!Array.isArray(runs) || runs.length === 0) return { text: '', alert: false }
 

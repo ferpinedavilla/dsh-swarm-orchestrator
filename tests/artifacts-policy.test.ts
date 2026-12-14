@@ -6,7 +6,7 @@ import { basename, dirname, join } from 'node:path'
 import { checkArtifacts, validateArtifactContract, type ArtifactCheck } from '../src/artifacts.js'
 import { validateDag } from '../src/domain/dag.js'
 import type { ArtifactContract, RoleConfig, Run, Task, TaskSpec } from '../src/domain/types.js'
-import { buildTaskPrompt } from '../src/dispatch/spawn.js'
+import { buildReviewPrompt, buildTaskPrompt } from '../src/dispatch/spawn.js'
 import { DEFAULT_POLICY, taskPolicy, validatePolicy, type TaskPolicy } from '../src/policy.js'
 
 const sha256 = (bytes: Uint8Array | string): string => createHash('sha256').update(bytes).digest('hex')
@@ -373,3 +373,46 @@ describe('advisory and required policy contracts', () => {
     expect(advisory).toContain(`Structural artifact contract: ${JSON.stringify(evidence.artifacts[0])}`)
   })
 })
+
+describe('T2.1: role-aware read-only prompts', () => {
+  const authority = {
+    version: 1 as const,
+    sandbox: { mode: 'workspace-write' as const, workspaceRoot: '/tmp/swarm-prompt-fixture' },
+    delegated: { sandboxMode: 'workspace-write' as const, approvalPolicy: 'never' as const },
+  }
+  const run: Run = {
+    id: 'prompt-run', title: 'Prompt fixture', spec: 'No live agents', status: 'running',
+    createdAt: 1, updatedAt: 1, taskIds: ['build'], dispatch: { authority },
+  }
+  const writer: RoleConfig = { id: 'builder', label: 'Builder', description: 'Fixture only', fallbacks: [] }
+  const reader: RoleConfig = { id: 'reviewer', label: 'Reviewer', description: 'Fixture only', fallbacks: [] }
+  const task: Task = { ...taskSpec(), runId: run.id, status: 'running', attempts: 1, updatedAt: 1 }
+
+  it('a read-only role gets no J10 and no plan file even under workspace-write run authority', () => {
+    const prompt = buildTaskPrompt(run, task, writer, { readOnly: true, planPath: 'PLAN-prompt-run.md' })
+    expect(prompt).toContain('The workspace is read-only. Do not write files.')
+    expect(prompt).toContain('Return the complete requested artifact in your final response')
+    expect(prompt).not.toContain('Mandatory final action')
+    expect(prompt).not.toContain('J10')
+    expect(prompt).not.toContain('task report')
+    expect(prompt).not.toContain('PLAN-prompt-run.md')
+  })
+
+  it('a writing role keeps the J10 report and can still receive the plan file', () => {
+    const prompt = buildTaskPrompt(run, task, writer, { planPath: 'PLAN-prompt-run.md' })
+    expect(prompt).toContain('Mandatory final action')
+    expect(prompt).toContain('J10')
+    expect(prompt).toContain('PLAN-prompt-run.md')
+  })
+
+  it('a read-only reviewer is asked for its full review in the final response, not the task report', () => {
+    const reviewed = { ...task, summary: 'the task finished its work' }
+    const readOnly = buildReviewPrompt(run, reviewed, reader, { readOnly: true })
+    expect(readOnly).toContain('Return the complete review in your final response')
+    expect(readOnly).not.toContain("The task agent's own report")
+    expect(readOnly).not.toContain('.dsh-swarm/run-')
+    const writing = buildReviewPrompt(run, reviewed, reader)
+    expect(writing).toContain("The task agent's own report")
+  })
+})
+

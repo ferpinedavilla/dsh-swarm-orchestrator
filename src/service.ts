@@ -14,7 +14,7 @@ import type { ExecutionAuthority } from './authority.js'
 import { PLUGIN_VERSION, type SwarmConfig } from './config.js'
 import { checkEffortSupport, resolveEffortSupport, type EffortSourceFile, type EffortSupport, type SettingsEntryValue } from './preflight.js'
 import { validateDag } from './domain/dag.js'
-import { DutyTableStore } from './domain/duty-table.js'
+import { DutyTableStore, roleIsReadOnly } from './domain/duty-table.js'
 import { EventStore } from './domain/event-store.js'
 import { RuntimeStore } from './domain/runtime-store.js'
 import { RUNTIME_LIMITS, validateRuntimeInteger } from './domain/limits.js'
@@ -865,6 +865,21 @@ export class SwarmService extends Service {
     const unknownRoles = [...new Set(tasks.map((t) => t.role).filter((r) => !known.includes(r)))]
     if (unknownRoles.length > 0) throw new Error(`unknown roles ${unknownRoles.join(', ')} — known: ${known.join(', ')}`)
 
+    // T2.1: Swarm re-runs evidence.commands with the RUN's captured authority,
+    // not the child's sandbox. A read-only role therefore cannot be given a
+    // command contract: it could write through the run authority. Reject the
+    // dispatch before creating a run rather than silently downgrading it.
+    for (const task of tasks) {
+      const role = this.duty.role(task.role)
+      if (roleIsReadOnly(role, this.swarmConfig.readOnlyPresets) && (task.evidence?.commands?.length ?? 0) > 0) {
+        throw new Error(
+          `task "${task.id}" uses read-only role "${task.role}" (agent preset "${role?.agentPreset}"); `
+          + 'evidence.commands is not allowed for a read-only role because Swarm executes evidence commands with the run\'s captured authority, which may write. '
+          + 'Remove the commands (use evidence.files/artifacts if needed); the role returns its complete artifact in the final response.',
+        )
+      }
+    }
+
     const captured = captureDispatchContext(parent)
     captured.authority = captureAuthority(this.ctx, parent, captured.cwd)
     const notices: string[] = []
@@ -926,7 +941,11 @@ export class SwarmService extends Service {
       for (let n = 2; tasks.some((t) => t.id === reviewId); n += 1) reviewId = `architect-review-${n}`
       // Run-specific plan file: parallel runs in the same workspace each get
       // their own plan artifact instead of overwriting each other's PLAN.md.
-      const planFile = captured.authority.sandbox.mode === 'read-only' ? undefined : `PLAN-${runId}.md`
+      // A read-only architect role (by agentPreset) never receives a plan file,
+      // even when the dispatching run authority is workspace-write.
+      const architectRole = this.duty.role('architect')
+      const architectReadOnly = roleIsReadOnly(architectRole, this.swarmConfig.readOnlyPresets)
+      const planFile = captured.authority.sandbox.mode === 'read-only' || architectReadOnly ? undefined : `PLAN-${runId}.md`
       const injectedDag: TaskSpec[] = [
         {
           id: reviewId,
@@ -1632,6 +1651,11 @@ export class SwarmService extends Service {
     return [...this.holders].filter((flight) => flight.taskKey.startsWith(runId + '/')).length
   }
 
+  /** T2.1: a role is read-only when its duty-table agentPreset is in readOnlyPresets. */
+  private isReadOnlyRole(role: RoleConfig | undefined): boolean {
+    return roleIsReadOnly(role, this.swarmConfig.readOnlyPresets)
+  }
+
   private spawnToolFilter(role: RoleConfig): { allow?: string[]; deny?: string[] } | undefined {
     const { filter, refusal, dropped } = sanitizeToolNames(role.toolFilter, this.restrictableToolNames())
     if (refusal !== undefined) throw new Error(refusal)
@@ -2298,6 +2322,7 @@ export class SwarmService extends Service {
       this.scheduleHumanWaitingNotify(runId)
       return
     }
+    const roleReadOnly = this.isReadOnlyRole(role)
     let candidates = this.resolveCandidates(run, task.role, task)
     if (candidates === undefined) {
       this.events.append('task/failed', { runId, taskId: task.id, data: { source: 'operator', retry: false, reason: 'no model route for role "' + task.role + '": pin a provider/model in the Swarm Roster, or dispatch from a session with a configured model' } })
@@ -2364,6 +2389,7 @@ export class SwarmService extends Service {
         parent, run, task: { ...task, attemptId }, role, candidates: candidates!, signal: childController.signal,
         ...(this.swarmConfig.maxSubagentDepth > 0 ? { maxDepth: this.swarmConfig.maxSubagentDepth } : {}),
         workspace: run.dispatch?.cwd, toolFilter, priorNotes, evidence: task.evidence,
+        readOnlyRole: roleReadOnly,
         initialEffort: rungs[0], effortRungs: rungs.slice(1),
         legacyEffortHeuristic: run.policy === undefined,
         failureForChild: (id) => this.childFailures.get(id),
@@ -2374,9 +2400,9 @@ export class SwarmService extends Service {
           this.trackChildSession(id, key, pin, attemptId)
         },
         dependencyHandoffs: this.dependencyHandoffs(run, currentTask),
-        planPath: currentTask.blockedBy?.length ? run.planPath : undefined,
-        onFallback: (failed, next) => {
-          if (this.currentFlight(runId, task.id, flight)) this.events.append('task/model-fallback', { runId, taskId: task.id, data: d({ from: failed.provider + '/' + failed.model, ...(next === undefined ? {} : next), reason: 'unavailable' }) })
+        planPath: currentTask.blockedBy?.length && !roleReadOnly ? run.planPath : undefined,
+        onFallback: (failed, next, reason) => {
+          if (this.currentFlight(runId, task.id, flight)) this.events.append('task/model-fallback', { runId, taskId: task.id, data: d({ from: failed.provider + '/' + failed.model, ...(next === undefined ? {} : next), reason: reason ?? 'unavailable' }) })
         },
         onCandidateStarted: (id, candidate, pin) => {
           if (!this.currentFlight(runId, task.id, flight)) return
@@ -2406,16 +2432,20 @@ export class SwarmService extends Service {
         : flight.reclaimReason !== undefined && outcome.failure?.kind === 'cancelled' ? { kind: 'transient', code: 'SWARM_WATCHDOG_RECLAIM' } : outcome.failure
       const failureClass = typed?.kind === 'quota' ? 'quota' : typed?.kind === 'transient' ? 'provider' : typed !== undefined ? 'other' : classifyFailure(reason)
       if (failureClass !== 'other') this.shrinkConcurrency(runId)
-      const terminal = typed !== undefined && ['permanent', 'quota', 'cancelled'].includes(typed.kind)
+      // T2.2: the candidate chain was walked inside this attempt. A chain
+      // exhausted by quota or by a flex TIMEOUT is terminal for the task: do not
+      // burn maxRetries repeating the same 3-min flex timeout; pause/hold now.
+      const chainExhausted = outcome.chainExhausted === true
+      const terminal = chainExhausted || (typed !== undefined && ['permanent', 'quota', 'cancelled'].includes(typed.kind))
       const retry = !terminal && this.view().tasks.get(key)!.attempts <= this.rt('maxRetries')
       const baseDelay = Math.min(this.rt('retryBackoffBaseMs') * 2 ** Math.max(0, this.view().tasks.get(key)!.attempts - 1), 60000)
       const delay = Math.max(baseDelay, typed?.retryAfterMs ?? 0)
       const retryNotBefore = Date.now() + delay + (run.policy !== undefined && delay > 0 ? Math.floor(Math.random() * Math.min(1000, delay * 0.1)) : 0)
-      const humanHold = run.policy !== undefined && (typed?.kind === 'permanent' || typed?.kind === 'quota')
-      const safeReason = humanHold ? `model work held: ${typed!.code}${typed?.status !== undefined ? ` (HTTP ${typed.status})` : ''}; repair configuration/budget or explicitly retry` : reason
-      this.events.append('task/failed', { runId, taskId: task.id, data: d({ retry: failureClass === 'quota' ? false : retry, ...(retry ? { retryNotBefore } : {}), humanHold, cancelled: typed?.kind === 'cancelled', ...(typed !== undefined ? { failure: typed } : {}), reason: failureClass === 'quota' && !humanHold ? 'provider quota exhausted (before this failure: ' + reason + ')' : safeReason }) })
+      const humanHold = run.policy !== undefined && (typed?.kind === 'permanent' || typed?.kind === 'quota' || chainExhausted)
+      const safeReason = humanHold ? `model work held: ${typed?.code ?? 'UNKNOWN'}${typed?.status !== undefined ? ` (HTTP ${typed.status})` : ''}; repair configuration/budget or explicitly retry` : reason
+      this.events.append('task/failed', { runId, taskId: task.id, data: d({ retry: failureClass === 'quota' ? false : retry, ...(retry ? { retryNotBefore } : {}), humanHold, cancelled: typed?.kind === 'cancelled', ...(typed !== undefined ? { failure: typed } : {}), ...(chainExhausted ? { chainExhausted: true } : {}), reason: failureClass === 'quota' && !humanHold ? 'provider quota exhausted (before this failure: ' + reason + ')' : safeReason }) })
       if (humanHold) this.scheduleHumanWaitingNotify(runId)
-      if (failureClass === 'quota') this.pauseRun(runId, safeReason)
+      if (failureClass === 'quota' || chainExhausted) this.pauseRun(runId, safeReason)
       else if (typed === undefined || typed.kind === 'transient') this.recordFailure(runId)
     }).catch(async (err: unknown) => {
       if (!this.currentFlight(runId, task.id, flight)) return
@@ -2546,13 +2576,13 @@ export class SwarmService extends Service {
           this.trackChildSession(id, key, pin, attemptId)
           this.events.append('task/agent-started', { runId, taskId, data: d({ sessionId: id, ...candidate, effort: pin }) })
         },
-        onFallback: (failed, next) => {
-          if (current()) this.events.append('task/model-fallback', { runId, taskId, data: d({ from: failed.provider + '/' + failed.model, ...(next === undefined ? {} : next), reason: 'unavailable' }) })
+        onFallback: (failed, next, reason) => {
+          if (current()) this.events.append('task/model-fallback', { runId, taskId, data: d({ from: failed.provider + '/' + failed.model, ...(next === undefined ? {} : next), reason: reason ?? 'unavailable' }) })
         },
         onDropEffort: (id) => changeEffort(id, undefined), onEffortRung: changeEffort, onSettled: (id) => this.forgetChildSession(id),
         onCleanupFailed: (_id, error) => this.markCleanupFailed(runId, taskId, flight, error),
       })
-      let outcome = await spawn(buildReviewPrompt(run, task, role))
+      let outcome = await spawn(buildReviewPrompt(run, task, role, { readOnly: this.isReadOnlyRole(role) }))
       if (!current()) return
       let text = outcome.finalText ?? outcome.summary ?? ''
       let verdict = outcome.ok ? parseVerdict(text) : undefined

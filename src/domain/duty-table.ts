@@ -6,6 +6,15 @@ import type { DutyTable, ModelRef, RoleConfig, RoleId } from './types.js'
 
 export const BUILTIN_ROLE_IDS = ['architect', 'builder', 'reviewer', 'integrator'] as const
 
+/**
+ * Whether a duty-table role is read-only under the configured preset list.
+ * The role's own `agentPreset` is the criterion; a run-level read-only
+ * authority may still add the restriction on top, but never removes it.
+ */
+export function roleIsReadOnly(role: Pick<RoleConfig, 'agentPreset'> | undefined, readOnlyPresets: readonly string[] | undefined): boolean {
+  return role?.agentPreset !== undefined && (readOnlyPresets ?? []).includes(role.agentPreset)
+}
+
 /** Shipped duty table: four roles, no pinned models (inherit the deployment default until edited). */
 export function defaultDutyTable(): DutyTable {
   const role = (
