@@ -1,0 +1,11 @@
+dsh-swarm-orchestrator — local fork notice
+
+Upstream: https://github.com/linkbag/dsh-swarm-orchestrator
+Origin tag: v0.6.36
+Origin commit: 4483626fc76a74233b67e49524a634de4315bab5
+Cloned: 2026-12-14
+Local branch: local/roles
+
+The original project is MIT licensed, copyright (c) 2026 linkbag. The LICENSE
+file is kept unchanged. Local changes are documented in FORK.md and are also
+offered under the MIT license.
