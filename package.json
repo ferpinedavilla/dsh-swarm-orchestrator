@@ -87,6 +87,8 @@
     "lib",
     "cordis.patch.yml",
     "LICENSE",
-    "README.md"
+    "README.md",
+    "FORK.md",
+    "NOTICE"
   ]
 }

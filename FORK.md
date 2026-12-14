@@ -104,3 +104,5 @@ Commits locales sobre `4483626` (`v0.6.36`):
 
 - `f0e0730` — T2.1/T2.2/T2.4: role read-only, quota fallback, honest live labels.
 - `0b9c3e2` — docs: fork provenance and T2.7 stage/mode handoff.
+- `904a09f` — docs: record install, build and test commands (this section).
+- Commits posteriores de empaquetado (`FORK.md`/`NOTICE` en `package.json`) se ven con `git log`.
