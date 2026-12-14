@@ -69,3 +69,38 @@ Qué habría que tocar en el fork (fuera de alcance hoy):
 6. Tests: rol fuera de etapa rechazado antes de crear child, rol válido permitido, consulta técnica de etapa 4 permitida, abreviado sin architect/planner, etapa 5 sin reviewer rechazada, multi-builder sin integrator rechazado, un solo builder no exige integrator, security permitido/no exigido, sin estado → rechazo conservador.
 
 Bloqueos conocidos para T2.7: el servicio de `dsh-flow-stage` y su nombre/API aún no existen en este checkout; no se tocó ese bundle.
+
+## Instalación, build y tests ejecutados (2026-12-14)
+
+El entorno de esta sesión tenía `/run/user/1000` en solo lectura para el sandbox, por lo que pnpm 12.26.0 necesita dirigir su runtime/caché/store dentro del checkout. Se usaron directorios temporales dentro del repo (eliminados después; no quedan en git):
+
+```sh
+XDG_RUNTIME_DIR="$PWD/.runtime" XDG_CACHE_HOME="$PWD/.cache" \
+XDG_STATE_HOME="$PWD/.state" XDG_DATA_HOME="$PWD/.data" \
+pnpm install --frozen-lockfile --store-dir "$PWD/.pnpm-store"
+# exit 0 — 144 paquetes, prepare/build OK (esbuild 0.28.2)
+
+pnpm run build
+# exit 0 — lib + client bundle (v0.6.36)
+
+pnpm run verify:build
+# exit 0 — version 0.6.36, 64 inputs, 55 outputs, 7 tools
+
+pnpm run typecheck
+# exit 0
+
+pnpm test
+# baseline antes de los cambios: 1029 passed, 1 failed intermitente
+#   tests/store-ownership.test.ts > rejects a contender while an old owner is paused...
+#   SyntaxError: Unexpected end of JSON input al leer un archivo de handshake parcial;
+#   el reintento aislado del archivo pasó (23/23).
+# después de los cambios: 40 files, 1050 tests passed, exit 0.
+```
+
+Remotos: `origin` y `upstream` = `https://github.com/linkbag/dsh-swarm-orchestrator` (fetch y push).
+`git describe --tags --always` antes de los commits locales: `v0.6.36`.
+
+Commits locales sobre `4483626` (`v0.6.36`):
+
+- `f0e0730` — T2.1/T2.2/T2.4: role read-only, quota fallback, honest live labels.
+- `0b9c3e2` — docs: fork provenance and T2.7 stage/mode handoff.
