@@ -101,6 +101,8 @@ class FakeSubagents {
   quotaCount = 0
   /** Scripted TYPED failures thrown on every start for a model id (T2.2 fixtures). */
   typedFailureByModel = new Map<string, { code: string; status?: number }>()
+  /** Scripted TYPED failures keyed by exact `provider/model` route (T5 fixtures). */
+  typedFailureByRoute = new Map<string, { code: string; status?: number }>()
   /** Throw a provider-class error on the first call only (A6 rotation). */
   failOnce = false
   /**
@@ -138,7 +140,10 @@ class FakeSubagents {
     const index = this.calls.length
     this.calls.push(call)
     const modelId = call.agentOptions?.model
-    const scriptedFailure = modelId !== undefined ? this.typedFailureByModel.get(modelId) : undefined
+    const providerId = call.agentOptions?.provider
+    const routeId = modelId !== undefined && providerId !== undefined ? `${providerId}/${modelId}` : undefined
+    const scriptedFailure = (routeId !== undefined ? this.typedFailureByRoute.get(routeId) : undefined)
+      ?? (modelId !== undefined ? this.typedFailureByModel.get(modelId) : undefined)
     if (scriptedFailure !== undefined) {
       throw Object.assign(new Error(`provider ${scriptedFailure.code}`), {
         code: scriptedFailure.code,
@@ -1527,6 +1532,128 @@ describe('swarm service (integration, fake subagents)', () => {
     expect(fake.calls).toHaveLength(2)
     const failed = service.events.all().filter((event) => event.runId === result.runId && event.kind === 'task/failed')
     expect(failed.at(-1)?.data).toMatchObject({ chainExhausted: true, humanHold: true, retry: false, failure: { code: 'TIMEOUT', kind: 'transient' } })
+  })
+
+  it('T5: builder Neuralwatt DeepSeek Flash with no role fallback completes on OpenCode Go after ACCOUNT_QUOTA 402', async () => {
+    const { ctx, service, fake, dir } = await bootSwarm({ maxRetries: 5 })
+    contexts.push(ctx)
+    dirs.push(dir)
+    fake.typedFailureByRoute.set('neuralwatt/deepseek-v4.1-flash', { code: 'ACCOUNT_QUOTA', status: 402 })
+    const table = structuredClone(service.duty.get())
+    table.roles.builder = {
+      ...table.roles.builder,
+      provider: 'neuralwatt', model: 'deepseek-v4.1-flash',
+      fallbacks: [],
+    }
+    service.setDutyTable(table, 'test')
+
+    const result = service.dispatch({
+      title: 'T5 deepseek flash fallback',
+      spec: 's',
+      tasks: [{ id: 'a', subject: 'A', description: 'd', role: 'builder' }],
+    }, makeDispatcher() as never)
+    service.endorse(result.runId)
+
+    await waitFor(() => service.snapshot().runs.find((r) => r.id === result.runId)?.status === 'completed', 5000, 'run completes on OpenCode Go')
+    expect(fake.calls.map((call) => `${call.agentOptions?.provider}/${call.agentOptions?.model}`)).toEqual([
+      'neuralwatt/deepseek-v4.1-flash',
+      'opencode-go/deepseek-v4.1-flash',
+    ])
+    const fallbackEvents = service.events.all().filter((event) => event.runId === result.runId && event.kind === 'task/model-fallback')
+    expect(fallbackEvents).toHaveLength(1)
+    expect(fallbackEvents[0].data).toMatchObject({
+      from: 'neuralwatt/deepseek-v4.1-flash',
+      provider: 'opencode-go',
+      model: 'deepseek-v4.1-flash',
+      reason: 'quota',
+    })
+    const task = service.snapshot().tasks.find((entry) => entry.runId === result.runId && entry.id === 'a')!
+    expect(task.agent).toMatchObject({ provider: 'opencode-go', model: 'deepseek-v4.1-flash' })
+  })
+
+  it('T5: a per-task override to Neuralwatt DeepSeek Flash gets OpenCode Go immediately after it', async () => {
+    const { ctx, service, fake, dir } = await bootSwarm()
+    contexts.push(ctx)
+    dirs.push(dir)
+    fake.typedFailureByRoute.set('neuralwatt/deepseek-v4.1-flash', { code: 'QUOTA', status: 429 })
+    const table = structuredClone(service.duty.get())
+    table.roles.builder = {
+      ...table.roles.builder,
+      provider: 'zai', model: 'glm-5.3',
+      fallbacks: [],
+    }
+    service.setDutyTable(table, 'test')
+
+    const result = service.dispatch({
+      title: 'T5 override fallback',
+      spec: 's',
+      tasks: [{
+        id: 'a', subject: 'A', description: 'd', role: 'builder',
+        model: { provider: 'neuralwatt', model: 'deepseek-v4.1-flash' },
+      }],
+    }, makeDispatcher() as never)
+    service.endorse(result.runId)
+
+    await waitFor(() => service.snapshot().runs.find((r) => r.id === result.runId)?.status === 'completed', 5000, 'override run completes on OpenCode Go')
+    expect(fake.calls.map((call) => `${call.agentOptions?.provider}/${call.agentOptions?.model}`)).toEqual([
+      'neuralwatt/deepseek-v4.1-flash',
+      'opencode-go/deepseek-v4.1-flash',
+    ])
+    const task = service.snapshot().tasks.find((entry) => entry.runId === result.runId && entry.id === 'a')!
+    expect(task.agent).toMatchObject({ provider: 'opencode-go', model: 'deepseek-v4.1-flash' })
+  })
+
+  it('T5: a Sonnet -> GLM chain does not gain an OpenCode Go fallback', async () => {
+    const { ctx, service, fake, dir } = await bootSwarm()
+    contexts.push(ctx)
+    dirs.push(dir)
+    fake.typedFailureByRoute.set('claude-code/sonnet', { code: 'QUOTA', status: 429 })
+    const table = structuredClone(service.duty.get())
+    table.roles.builder = {
+      ...table.roles.builder,
+      provider: 'claude-code', model: 'sonnet',
+      fallbacks: [{ provider: 'neuralwatt-flex', model: 'glm-5.3-flex' }],
+    }
+    service.setDutyTable(table, 'test')
+
+    const result = service.dispatch({
+      title: 'T5 sonnet chain untouched',
+      spec: 's',
+      tasks: [{ id: 'a', subject: 'A', description: 'd', role: 'builder' }],
+    }, makeDispatcher() as never)
+    service.endorse(result.runId)
+
+    await waitFor(() => service.snapshot().runs.find((r) => r.id === result.runId)?.status === 'completed', 5000, 'sonnet fallback completes')
+    const routes = fake.calls.map((call) => `${call.agentOptions?.provider}/${call.agentOptions?.model}`)
+    expect(routes).toEqual(['claude-code/sonnet', 'neuralwatt-flex/glm-5.3-flex'])
+    expect(routes.some((route) => route.startsWith('opencode-go/'))).toBe(false)
+  })
+
+  it('T5: an existing OpenCode Go fallback at the end is not duplicated', async () => {
+    const { ctx, service, fake, dir } = await bootSwarm()
+    contexts.push(ctx)
+    dirs.push(dir)
+    fake.typedFailureByRoute.set('neuralwatt/deepseek-v4.1-flash', { code: 'QUOTA', status: 429 })
+    const table = structuredClone(service.duty.get())
+    table.roles.builder = {
+      ...table.roles.builder,
+      provider: 'neuralwatt', model: 'deepseek-v4.1-flash',
+      fallbacks: [{ provider: 'opencode-go', model: 'deepseek-v4.1-flash' }],
+    }
+    service.setDutyTable(table, 'test')
+
+    const result = service.dispatch({
+      title: 'T5 no duplicate fallback',
+      spec: 's',
+      tasks: [{ id: 'a', subject: 'A', description: 'd', role: 'builder' }],
+    }, makeDispatcher() as never)
+    service.endorse(result.runId)
+
+    await waitFor(() => service.snapshot().runs.find((r) => r.id === result.runId)?.status === 'completed', 5000, 'existing fallback completes')
+    expect(fake.calls.map((call) => `${call.agentOptions?.provider}/${call.agentOptions?.model}`)).toEqual([
+      'neuralwatt/deepseek-v4.1-flash',
+      'opencode-go/deepseek-v4.1-flash',
+    ])
   })
 
   it('T2.1: a read-only role preset suppresses J10 and plan prompting without changing the run authority', async () => {

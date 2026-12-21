@@ -15,6 +15,7 @@ import { PLUGIN_VERSION, type SwarmConfig } from './config.js'
 import { checkEffortSupport, resolveEffortSupport, type EffortSourceFile, type EffortSupport, type SettingsEntryValue } from './preflight.js'
 import { validateDag } from './domain/dag.js'
 import { DutyTableStore, roleIsReadOnly } from './domain/duty-table.js'
+import { applyProviderFallback } from './domain/provider-fallback.js'
 import { EventStore } from './domain/event-store.js'
 import { RuntimeStore } from './domain/runtime-store.js'
 import { RUNTIME_LIMITS, validateRuntimeInteger } from './domain/limits.js'
@@ -1546,7 +1547,9 @@ export class SwarmService extends Service {
     if (task?.model !== undefined && task.model.provider.length > 0 && task.model.model.length > 0) {
       const override: ModelRef = { provider: task.model.provider, model: task.model.model }
       const rest = this.duty.resolveChain(roleId).filter((c) => !(c.provider === override.provider && c.model === override.model))
-      return [override, ...rest]
+      // The model-level rule also covers a per-task override: a Neuralwatt
+      // DeepSeek Flash override carries the OpenCode Go fallback right after it.
+      return applyProviderFallback([override, ...rest])
     }
     const fallback = run.dispatch?.provider !== undefined && run.dispatch?.model !== undefined
       ? { provider: run.dispatch.provider, model: run.dispatch.model }
@@ -1558,10 +1561,10 @@ export class SwarmService extends Service {
     )
     // An unpinned role resolves to an EMPTY chain ("inherit the deployment
     // default") — with a captured run route that default is the route.
-    if (chain.length === 0 && fallback !== undefined) return [fallback]
+    if (chain.length === 0 && fallback !== undefined) return applyProviderFallback([fallback])
     const first = chain[0]
     if (first === undefined || first.provider.length === 0 || first.model.length === 0) return undefined
-    return chain
+    return applyProviderFallback(chain)
   }
 
   /**
