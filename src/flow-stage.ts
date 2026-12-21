@@ -35,7 +35,7 @@ export const FLOW_STAGE_ROLES: Readonly<Record<FlowStageMode, Readonly<Partial<R
     2: Object.freeze(['architect']),
     3: Object.freeze([]),
     4: Object.freeze(['planner', 'architect']),
-    5: Object.freeze(['builder', 'reviewer', 'integrator', 'security']),
+    5: Object.freeze(['builder', 'reviewer', 'integrator', 'security', 'planner']),
     6: Object.freeze([]),
   }),
   abreviado: Object.freeze({
@@ -123,6 +123,9 @@ export function readFlowStage(ctx: LookupContext, agent: unknown): FlowStageStat
  *   is dispatched (the map's parallel/overlapping case). An unnecessary integrator
  *   with a single builder is allowed but not required; `security` is allowed and
  *   never required.
+ * - Stage 5 allows a `planner` task only as the sole role of its run (the
+ *   approved plan amendment or next-tramo plan); planner cannot be a `reviewBy`
+ *   there, and a planner-only run does not require a reviewer.
  */
 export function validateFlowStageTasks(state: FlowStageState, tasks: readonly TaskSpec[]): void {
   const allowed = allowedRolesFor(state.mode, state.stage)
@@ -147,6 +150,19 @@ export function validateFlowStageTasks(state: FlowStageState, tasks: readonly Ta
     }
   }
   if (state.stage !== 5) return
+
+  if (tasks.some((task) => task.reviewBy === 'planner')) {
+    throw new Error('flow-stage: en etapa 5 el planner no revisa tareas; usar reviewer para la revisión; despacho rechazado.')
+  }
+  const planners = tasks.filter((task) => task.role === 'planner')
+  if (planners.length > 0) {
+    if (tasks.some((task) => task.role !== 'planner') || tasks.some((task) => task.reviewBy !== undefined)) {
+      throw new Error(
+        'flow-stage: en etapa 5 el planner solo se despacha como rol único en su run (enmienda de plan o plan del tramo siguiente), '
+        + 'sin builder, reviewer, integrator ni security y sin reviewBy; despacho rechazado.',
+      )
+    }
+  }
 
   const executionOrReview = tasks.some((task) => task.role === 'builder' || task.role === 'integrator' || task.role === 'reviewer')
   if (executionOrReview) {

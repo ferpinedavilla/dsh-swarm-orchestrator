@@ -1698,6 +1698,12 @@ describe('swarm service (integration, fake subagents)', () => {
     let state: { mode: 'completo' | 'abreviado'; stage: 0 | 1 | 2 | 3 | 4 | 5 | 6 } = { mode: 'completo', stage: 5 }
     const tool = registerDispatchTool(service, { get: () => state })
     const exec = { agent: makeDispatcher(), signal: new AbortController().signal }
+    const table = structuredClone(service.duty.get())
+    table.roles.planner = {
+      ...table.roles.builder,
+      id: 'planner', label: 'Planner', description: 'Dictates the plan.', persona: 'You are the planner.', agentPreset: 'swarm-planner',
+    }
+    service.setDutyTable(table, 'test')
 
     const complete5 = await tool.execute(
       { title: 'build', spec: 's', tasks: [{ id: 'a', subject: 'A', description: 'd', role: 'builder', reviewBy: 'reviewer' }] },
@@ -1708,6 +1714,16 @@ describe('swarm service (integration, fake subagents)', () => {
     // architect is not allowed at stage 5: the default architect review must not be injected.
     expect(run.taskIds).toEqual(['a'])
     expect(run.planPath).toBeUndefined()
+    service.abort(run.id)
+
+    const plan5 = await tool.execute(
+      { title: 'plan amendment', spec: 's', tasks: [{ id: 'p', subject: 'P', description: 'd', role: 'planner' }] },
+      exec,
+    )
+    expect(String(plan5)).toMatch(/Run run-.* created with 1 tasks/)
+    run = service.snapshot().runs.find((candidate) => candidate.status === 'planning')!
+    expect(run.title).toBe('plan amendment')
+    expect(run.taskIds).toEqual(['p'])
     service.abort(run.id)
 
     state = { mode: 'abreviado', stage: 5 }
@@ -1756,6 +1772,20 @@ describe('swarm service (integration, fake subagents)', () => {
       { title: 'architect review at 5', spec: 's', tasks: [{ id: 'a', subject: 'A', description: 'd', role: 'builder', reviewBy: 'reviewer' }], architectReview: true },
       exec,
     )).rejects.toThrow(/etapa 5 no se permite architect/)
+    await expect(tool.execute(
+      { title: 'mixed planner at 5', spec: 's', tasks: [
+        { id: 'p', subject: 'P', description: 'd', role: 'planner' },
+        { id: 'a', subject: 'A', description: 'd', role: 'builder', reviewBy: 'reviewer' },
+      ] },
+      exec,
+    )).rejects.toThrow(/planner solo se despacha como rol único/)
+    await expect(tool.execute(
+      { title: 'planner as reviewer at 5', spec: 's', tasks: [
+        { id: 'a', subject: 'A', description: 'd', role: 'builder', reviewBy: 'planner' },
+        { id: 'r', subject: 'R', description: 'd', role: 'reviewer' },
+      ] },
+      exec,
+    )).rejects.toThrow(/planner no revisa tareas/)
     expect(service.snapshot().runs.length).toBe(before)
     expect(fake.calls).toHaveLength(0)
   })

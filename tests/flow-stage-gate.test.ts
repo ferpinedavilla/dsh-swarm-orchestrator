@@ -96,6 +96,26 @@ describe('T2.7: role map validation', () => {
     expect(() => validateFlowStageTasks(complete(4), [task('review', 'reviewer')])).toThrow(/no permitido/)
   })
 
+  it('complete stage 5 allows a sole planner run and rejects mixing planner with execution or review', () => {
+    expect(allowedRolesFor('completo', 5)).toContain('planner')
+    expect(() => validateFlowStageTasks(complete(5), [task('plan', 'planner')])).not.toThrow()
+    expect(() => validateFlowStageTasks(complete(5), [
+      task('plan', 'planner'),
+      task('build', 'builder', { reviewBy: 'reviewer' }),
+    ])).toThrow(/rol único/)
+    expect(() => validateFlowStageTasks(complete(5), [
+      task('plan', 'planner'),
+      task('review', 'reviewer'),
+    ])).toThrow(/rol único/)
+    expect(() => validateFlowStageTasks(complete(5), [
+      task('plan', 'planner', { reviewBy: 'reviewer' }),
+    ])).toThrow(/rol único/)
+    expect(() => validateFlowStageTasks(complete(5), [
+      task('build', 'builder', { reviewBy: 'planner' }),
+      task('review', 'reviewer'),
+    ])).toThrow(/planner no revisa tareas/)
+  })
+
   it('abbreviated mode never allows architect or planner and only accepts stages 0 and 5', () => {
     expect(() => validateFlowStageTasks(abbreviated(5), [task('plan', 'architect')])).toThrow(/no permitido/)
     expect(() => validateFlowStageTasks(abbreviated(5), [task('plan', 'planner')])).toThrow(/no permitido/)

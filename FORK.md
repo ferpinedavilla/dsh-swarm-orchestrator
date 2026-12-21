@@ -56,19 +56,25 @@ Se usa el servicio real del bundle `../dsh-flow-stage`: `ctx.get('flowStage')?.g
   - tipos `FlowStageState`/`FlowStageService` y el mapa de README §3.7 (`FLOW_STAGE_ROLES`);
   - `dispatchingSessionId(agent)` toma el id de la sesión del Lead que llama a la herramienta (`agent.session.id`, con respaldo en `session.header.id`/`agent.id`, nunca una constante);
   - `readFlowStage(ctx, agent)` resuelve `ctx.get('flowStage')` en el momento del despacho, valida la forma y convierte servicio ausente, `get` que falla, `undefined` o valor inválido en rechazo conservador;
-  - `validateFlowStageTasks(state, tasks)` valida cada rol y cada `reviewBy` contra el mapa, y en etapa 5 exige reviewer y (con más de un builder) integrator;
+  - `validateFlowStageTasks(state, tasks)` valida cada rol y cada `reviewBy` contra el mapa, y en etapa 5 exige reviewer y (con más de un builder) integrator; además, en etapa 5 el planner solo se admite como rol único de su run y nunca como `reviewBy`;
   - `assertFlowStageDispatch(ctx, agent, tasks)` hace lectura + validación.
 - `src/tools/index.ts`: `swarm_dispatch` llama a `assertFlowStageDispatch(ctx, exec.agent, tasks)` **antes** de `service.dispatch`; un rechazo no crea run ni child. En etapa 5 suprime la inyección automática de `architect` (no permitido en esa etapa) y rechaza `architectReview: true`. La descripción de la herramienta anuncia el gate. No se agregó herramienta para cambiar etapa/modo.
-- Tests: `tests/flow-stage-gate.test.ts` (17 casos puros: resolución del servicio, sesión, mapa, `reviewBy`, reviewer/integrator/security, ausencia/undefined/inválido) y 4 casos de integración en `tests/service.test.ts` por la herramienta real y el servicio real (rechazo sin run ni child, sesión usada, servicio ausente/estado indefinido, roles válidos, etapa 4, etapa 5, supresión de architect). `tests/tool-contracts.test.ts` se adaptó al gate.
+- Tests: `tests/flow-stage-gate.test.ts` (18 casos puros: resolución del servicio, sesión, mapa, `reviewBy`, reviewer/integrator/security, planner acotado en etapa 5, ausencia/undefined/inválido) y 4 casos de integración en `tests/service.test.ts` por la herramienta real y el servicio real (rechazo sin run ni child, sesión usada, servicio ausente/estado indefinido, roles válidos, etapa 4, etapa 5, supresión de architect). `tests/tool-contracts.test.ts` se adaptó al gate.
 
 ### Interpretaciones resueltas
 
 - **Etapa 5 y reviewer**: se exige reviewer/reviewBy cuando el run contiene tareas de ejecución/revisión (`builder`, `integrator` o `reviewer`); un run solo de `security` no se considera ejecución/revisión. El reviewer puede ser una tarea de rol `reviewer` o cualquier tarea con `reviewBy: "reviewer"`. Esto sigue README §3.7 (“reviewer obligatorio en las tareas de ejecución/revisión”).
 - **Integrator**: se exige con más de un `builder` (el caso de trabajo paralelo/solapado del mapa). Con un solo builder no se exige. Un integrator presente con un solo builder no se rechaza (T2.7 pide “no exigirlo”, no prohíbe invocarlo).
 - **Security**: se permite en etapa 5 y nunca se exige.
-- **Mapa**: modo `completo` admite etapas 0–6 con los roles de README §3.7; modo `abreviado` solo admite etapas 0 y 5; etapa 0 de abreviado no despacha roles; `architect`/`planner` quedan rechazados en abreviado.
+- **Mapa**: modo `completo` admite etapas 0–6 con los roles de README §3.7; modo `abreviado` solo admite etapas 0 y 5; etapa 0 de abreviado no despacha roles; `architect`/`planner` quedan rechazados en abreviado. En `completo` etapa 5 el planner se admite solo como rol único de su run (plan del tramo siguiente o enmienda de plan) y no como `reviewBy`; un run solo de planner no exige reviewer.
 - **Fuente única**: solo el estado leído del servicio de la sesión; no hay fallback a `completo`/`abreviado`, ni configuración que lo sustituya.
 - **Inyección de architect**: en etapa 5 no hay architect permitido, así que el default `requireArchitectReview` no inyecta esa tarea en un despacho de etapa 5; `architectReview: true` explícito se rechaza. En etapas 2/4 la inyección conserva su comportamiento.
+
+### Extensión 2026-12-20 — plan por tramos y contingencias de etapa 5
+
+- **Mapa**: modo `completo`, etapa 5, suma `planner`. El planner se admite solo como rol único de su run; el run no mezcla builder, reviewer, integrator ni security. Un run solo de planner no exige reviewer. El planner no puede ser `reviewBy` de ninguna tarea en etapa 5. La etapa 5 sigue rechazando `architect` y `architectReview: true`; la inyección automática de architect sigue suprimida.
+- **Plan por tramos**: el número de tramos y su plan no viven en el estado del fork ni en un contador; los dicta el planner según el plan director y los criterios de corte, y el Lead los transcribe y commitea. La etapa 5 puede dictar el plan del tramo siguiente dentro del director aprobado o hasta dos enmiendas acotadas del plan vigente por plan director. La aprobación del plan director por el operador autoriza esas convocatorias acotadas.
+- **Tests**: `tests/flow-stage-gate.test.ts` cubre planner solo permitido, mezcla planner+ejecución/revisión rechazada, planner con `reviewBy` rechazado y planner como `reviewBy` rechazado; `tests/service.test.ts` cubre por la herramienta real el run solo de planner en etapa 5 y el rechazo de los casos mezclados antes de crear run. `tests/flow-stage-gate.test.ts` conserva los casos de mapa, reviewer, integrator, security, servicio ausente e inválido.
 
 ### Límite conocido
 
