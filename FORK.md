@@ -117,3 +117,73 @@ Commits locales sobre `4483626` (`v0.6.36`):
 - `0b9c3e2` — docs: fork provenance and T2.7 stage/mode handoff.
 - `904a09f` — docs: record install, build and test commands (this section).
 - Commits posteriores de empaquetado (`FORK.md`/`NOTICE` en `package.json`) se ven con `git log`.
+
+### Extensión 2026-12-21 — fallback de proveedor para DeepSeek Flash
+
+Regla exacta, aprobada por el operador:
+
+- Solo en runs de Swarm, en la cadena de candidatos de un rol o de un override
+  de tarea. Si un candidato es `neuralwatt/deepseek-v4.1-flash`, el siguiente
+  candidato es `opencode-go/deepseek-v4.1-flash`; si el fallback ya aparece más
+  adelante, se mueve a esa posición y se elimina la ocurrencia anterior (sin
+  duplicar). Si ya está inmediatamente después, la cadena no cambia.
+- No aplica a `deepseek-account`, `neuralwatt-flex`, Sonnet, GLM 5.3, Kimi ni
+  OpenCode Go de otros modelos. La cadena de security (Kimi) y la de
+  architect/reviewer (Sonnet → GLM 5.3 Flex) quedan como estaban.
+- No se agrega fallback a `subagent_planner` ni a ningún otro tool fijo: esos
+  tools no tienen cadena de fallback. El Lead lo elige el operador en cada chat
+  y no se cambia por esta política. El `agentPreset` read-only del rol y la
+  autoridad capturada del run no cambian.
+
+Implementación:
+
+- `src/domain/provider-fallback.ts` (nuevo): función pura
+  `applyProviderFallback(chain)` y helpers
+  `isNeuralwattDeepSeekFlash`/`isOpenCodeGoDeepSeekFlash`. Preserva los objetos
+  de candidato y es idempotente; no muta la entrada.
+- `src/service.ts`: `resolveCandidates` aplica la regla después de armar la
+  cadena, tanto en el camino de override de tarea como en la cadena del rol y
+  en el route capturado del run (incluido el dispatch de revisión, que usa el
+  mismo método). No se tocaron `src/dispatch/spawn.ts` ni la selección de
+  autoridad.
+
+Pruebas (sin saldo real: fake provider con fallos tipados):
+
+- `tests/provider-fallback.test.ts` (11 casos): alta del fallback, inserción
+  entre primario y siguiente, no duplicado, reposición desde más adelante,
+  override al frente, cadenas sin DeepSeek Flash intactas, exclusión de
+  GLM/Kimi/Sonnet/DeepSeek Account, identidad de objetos e idempotencia.
+- `tests/service.test.ts` (4 casos nuevos de integración): builder
+  `neuralwatt/deepseek-v4.1-flash` sin fallback en el rol que falla con
+  `ACCOUNT_QUOTA` (402) y completa en `opencode-go/deepseek-v4.1-flash`
+  registrando `task/model-fallback`; override de tarea a Neuralwatt DeepSeek
+  Flash con OpenCode Go inmediatamente después; cadena Sonnet → GLM sin
+  OpenCode Go; fallback OpenCode Go ya presente sin duplicarse.
+- El clasificador existente (`src/failures.ts`) ya reconoce los códigos con
+  `QUOTA`, `CREDITS_EXHAUSTED` e `INSUFFICIENT_BALANCE` como `quota`; los tests
+  usan `QUOTA` (429) y `ACCOUNT_QUOTA` (402). No se consumió saldo y no se
+  amplió la política de fallos transitorios. Un 402 con un código desconocido
+  que no contenga esas señales sigue clasificándose como fallo permanente y no
+  recorre la cadena; si el proveedor real devuelve ese caso, es un mapeo
+  acotado posterior.
+
+Comandos ejecutados (2026-12-21):
+
+```sh
+cd dsh-swarm-orchestrator
+pnpm test -- tests/provider-fallback.test.ts tests/service.test.ts
+# 1086 passed, 1 failed de bundle-freshness porque las fuentes cambiaron y
+# todavía faltaba el build; se corrió el build y volvió a verde.
+pnpm run build
+# exit 0 — lib + client bundle (v0.6.36)
+pnpm run typecheck
+# exit 0
+pnpm run verify:build
+# exit 0 — version 0.6.36, 66 inputs, 59 outputs, 7 tools
+pnpm test
+# 42 files, 1087 tests passed, exit 0
+```
+
+El build actualiza `lib/` (ignorado por git), que es lo que carga el perfil. Un
+host en ejecución no ve el `lib` nuevo hasta **reiniciar el host**; el smoke
+post-reinicio corresponde al operador o a una sesión nueva.
