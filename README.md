@@ -1,5 +1,14 @@
 # dsh-swarm-orchestrator
 
+> **Fork local — 0.6.42 / DSH 0.3.0-rc.5.** Esta copia integra el soporte de DSH
+> 0.3 (merge de upstream `v0.6.41`) con los parches del flujo por etapas:
+> validación dura de rol/etapa contra `flowStage`, fallback de proveedor
+> Neuralwatt DeepSeek Flash → OpenCode Go, read-only por rol y etiquetas
+> honestas del tablero. Se instala desde el checkout local
+> (`dsh-flujo-swarm/scripts/instalar-0.3.sh`), no desde el paquete npm de
+> upstream. Ver [FORK.md](FORK.md) y las pruebas en `docs/DSH-0.3.md` del repo
+> `dsh-flujo-swarm`.
+
 English · [简体中文](https://github.com/linkbag/dsh-swarm-orchestrator/blob/main/docs/zh-CN.md) · [npm](https://www.npmjs.com/package/dsh-swarm-orchestrator) · [Changelog](https://github.com/linkbag/dsh-swarm-orchestrator/blob/main/CHANGELOG.md)
 
 Run a team of agents inside [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness). Split a goal into tasks, run independent tasks in parallel and review the results before dependent work starts. The **Swarm** tab shows who is working, which models they use and what needs your decision.

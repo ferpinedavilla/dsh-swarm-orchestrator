@@ -6,7 +6,8 @@
 // the legacy `connection.api` face before that (see client/catalog.ts).
 // Interface text follows the DSH language preference via the locale service
 // (see client/locale.ts).
-import type { ClientContext } from '@deepseek-ai/dsh-client-runtime/client'
+import type { Context as ClientContext } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import { SwarmTab } from './SwarmTab'
 import { SwarmSettingsSection } from './SwarmSettingsSection'
 import { SwarmHeaderButton } from './SwarmHeaderButton'

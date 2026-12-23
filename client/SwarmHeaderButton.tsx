@@ -2,6 +2,7 @@
 // (active runs + latest statuses from the board), so the swarm is visible
 // and one glance away even on surfaces where chat tabs do not render.
 import { useEffect, useState } from 'react'
+import type { ReactElement } from 'react'
 import { boardStore, type BoardSyncState } from './board-store'
 import { statusT, useT } from './locale'
 
@@ -17,7 +18,7 @@ function statusColor(status: string): string {
   return 'rgba(125, 125, 125, 0.6)'
 }
 
-export function SwarmHeaderButton(): JSX.Element {
+export function SwarmHeaderButton(): ReactElement {
   const t = useT()
   const [open, setOpen] = useState(false)
   const [runs, setRuns] = useState<LiveBoard['runs']>([])

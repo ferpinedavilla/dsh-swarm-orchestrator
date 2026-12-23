@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import type { ReactElement } from 'react'
 import { boardStore, type Board, type BoardRole } from './board-store'
 import { fetchModelCatalog, subscribeCatalogUpdates, type ModelCatalog } from './catalog'
 import { useT, type Translate } from './locale'
@@ -44,7 +45,7 @@ function ModelSelect({ catalog, modelsByProvider, value, onChange, allowInherit 
   value: { provider: string; model: string }
   onChange: (next: { provider: string; model: string }) => void
   allowInherit: boolean
-}): JSX.Element {
+}): ReactElement {
   const t = useT()
   const encoded = value.provider.length > 0 && value.model.length > 0 ? encodeModel(value.provider, value.model) : ''
   return (
@@ -77,7 +78,7 @@ function ModelSelect({ catalog, modelsByProvider, value, onChange, allowInherit 
   )
 }
 
-export function DutyTableEditor({ board, onSaved }: { board: Board | null; onSaved: () => void }): JSX.Element {
+export function DutyTableEditor({ board, onSaved }: { board: Board | null; onSaved: () => void }): ReactElement {
   const t = useT()
   const [state, setState] = useState(() => createDraft(dutyDraft(board)))
   const { roles: draft, locked, lockNote } = state.value

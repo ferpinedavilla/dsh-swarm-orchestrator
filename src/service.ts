@@ -1526,7 +1526,11 @@ export class SwarmService extends Service {
         setup: async (anchorCtx, anchor) => {
           // Factory setup runs before publication. Presets and the FIRST child
           // therefore see the dispatcher's ceiling, never deployment defaults.
-          appendDelegatedPolicyOverrides(anchor.session, authority.delegated)
+          appendDelegatedPolicyOverrides(anchor.session, {
+            permissionPreset: authority.delegated.permissionPreset,
+            sandboxMode: authority.delegated.sandboxMode,
+            approvalPolicy: authority.delegated.approvalPolicy,
+          })
           const presets = (anchorCtx as { get(name: string): unknown }).get('agentPresets') as PresetsLike | undefined
           if (presets !== undefined) await presets.mount(anchorCtx, captured.presetId)
         },
@@ -2469,7 +2473,7 @@ export class SwarmService extends Service {
       const safeReason = typed?.code === 'SWARM_ROUTE_LOCKED'
         ? `Model request blocked before sending. The request was outside the locked ${task.role} roster. Check the provider and model before retrying.`
         : chainExhausted
-          ? `model work held: provider candidate chain exhausted${routeHint}; repair configuration/budget or explicitly retry`
+          ? `model work held: provider candidate chain exhausted${typed !== undefined ? `: ${typed.code}${typed.status !== undefined ? ` (HTTP ${typed.status})` : ''}` : ''}${routeHint}; repair configuration/budget or explicitly retry`
           : humanHold ? `model work held: ${typed!.code}${typed?.status !== undefined ? ` (HTTP ${typed.status})` : ''}${routeHint}. Check the role, fallbacks and budget before retrying.` : reason
       this.events.append('task/failed', { runId, taskId: task.id, data: d({ retry: failureClass === 'quota' ? false : retry, ...(retry ? { retryNotBefore } : {}), humanHold, cancelled: typed?.kind === 'cancelled', ...(typed !== undefined ? { failure: typed } : {}), ...(chainExhausted ? { chainExhausted: true } : {}), reason: failureClass === 'quota' && !humanHold ? 'provider quota exhausted (before this failure: ' + reason + ')' : safeReason }) })
       if (humanHold) this.scheduleHumanWaitingNotify(runId)

@@ -9,7 +9,12 @@ export type AuthorityMode = 'read-only' | 'workspace-write' | 'danger-full-acces
 export interface ExecutionAuthority {
   version: 1
   sandbox: { mode: AuthorityMode; workspaceRoot: string }
-  delegated: { sandboxMode: AuthorityMode; approvalPolicy: 'never' }
+  delegated: {
+    /** DSH 0.3 permission-preset identity inherited from the dispatching session. */
+    permissionPreset?: 'auto' | 'danger-full-access'
+    sandboxMode: AuthorityMode
+    approvalPolicy: 'never'
+  }
 }
 
 interface PolicyService {
@@ -23,6 +28,9 @@ export function validAuthority(value: unknown): value is ExecutionAuthority {
   return a.version === 1
     && (mode === 'read-only' || mode === 'workspace-write' || mode === 'danger-full-access')
     && typeof a.sandbox?.workspaceRoot === 'string' && isAbsolute(a.sandbox.workspaceRoot)
+    && (a.delegated?.permissionPreset === undefined
+      || a.delegated.permissionPreset === 'auto'
+      || a.delegated.permissionPreset === 'danger-full-access')
     && a.delegated?.sandboxMode === mode && a.delegated.approvalPolicy === 'never'
 }
 
@@ -40,7 +48,11 @@ export function captureAuthority(ctx: Context, parent: Agent | undefined, worksp
   const authority: ExecutionAuthority = {
     version: 1,
     sandbox: { mode, workspaceRoot: resolved?.workspaceRoot ?? resolve(workspace ?? process.cwd()) },
-    delegated: { sandboxMode: mode, approvalPolicy: 'never' },
+    delegated: {
+      permissionPreset: delegated?.permissionPreset,
+      sandboxMode: mode,
+      approvalPolicy: 'never',
+    },
   }
   if (!validAuthority(authority)) throw new Error('could not capture a valid dispatch sandbox authority')
   return authority

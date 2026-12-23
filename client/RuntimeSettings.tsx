@@ -1,11 +1,12 @@
 // Runtime tuning is persisted by the host; client drafts never mutate the board.
 import { useEffect, useState } from 'react'
+import type { ReactElement } from 'react'
 import { boardStore, type Board, type BoardRuntime } from './board-store'
 import { useT } from './locale'
 import { useRequestOwner } from './use-request-owner'
 import { acceptSaved, configKey, createDraft, editDraft, isDirty, keepDraft, parseRuntimeDraft, receiveLive, reloadDraft, RUNTIME_FIELDS as FIELDS, runtimeDraft } from './settings-draft'
 
-export function RuntimeSettings({ board }: { board: Board | null }): JSX.Element {
+export function RuntimeSettings({ board }: { board: Board | null }): ReactElement {
   const t = useT()
   const [state, setState] = useState(() => createDraft(runtimeDraft(board?.runtime)))
   const draft = state.value

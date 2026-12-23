@@ -763,6 +763,12 @@ describe('roster routes across retries', () => {
   it('restarts both a manual retry and its cancelled sibling at the primary after a quota pause', async () => {
     const r = await rig({ adaptiveConcurrency: false, maxRetries: 2, maxAttemptSeconds: 0 })
     configure(r.service)
+    // Fork policy: a quota on a candidate walks the fallback chain before
+    // pausing. This test covers the pause/restart path, so pin a single
+    // candidate; the chain-walk coverage lives in the T2.2 service tests.
+    const table = r.service.duty.get()
+    table.roles.builder.fallbacks = []
+    r.service.setDutyTable(table, 'test')
     const runId = r.dispatch([task(), task({ id: 'b' })])
     await flush()
     expect(r.calls).toHaveLength(2)
@@ -826,6 +832,18 @@ describe('roster routes across retries', () => {
     configure(r.service)
     const runId = r.dispatch([task()])
     await flush()
+    // The primary call is already dispatched. Pin the single backup candidate
+    // now so the automatic retry rotates onto it with nothing behind it: the
+    // fork's quota chain walk then exhausts the chain and records the hold the
+    // assertion below checks.
+    const table = r.service.duty.get()
+    Object.assign(table.roles.builder, {
+      provider: backup.provider,
+      model: backup.model,
+      reasoningEffort: 'high',
+      fallbacks: [],
+    })
+    r.service.setDutyTable(table, 'test')
     r.service.recordChildFailure(r.calls[0].id, { code: 'SERVER', status: 503 })
     r.calls[0].finish(failure())
     await flush()

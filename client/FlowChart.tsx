@@ -6,6 +6,7 @@
 // truncated to fit). Native-size nodes stay readable by default; explicit zoom
 // and Fit provide an overview without leaving an unscaled overflow footprint.
 import { useEffect, useMemo, useRef, useState } from 'react'
+import type { ReactElement } from 'react'
 import type { BoardRun, BoardTask } from './board-store'
 import { flowNodeAttributes, isActivationKey, resolveFlowSelection } from './flow-select'
 import { createFlowLayout, flowFitScale, FLOW_METRICS } from './flow-layout'
@@ -46,7 +47,7 @@ export function FlowChart({ run, tasks, onSelectTask, selectedTaskId }: {
   onSelectTask?: (task: BoardTask) => void
   /** The task currently open in the sidebar, so its box can render as active. */
   selectedTaskId?: string | null
-}): JSX.Element {
+}): ReactElement {
   const t = useT()
   const layout = useMemo(() => createFlowLayout(tasks), [tasks])
   const viewportRef = useRef<HTMLDivElement>(null)

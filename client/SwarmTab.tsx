@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import type { ReactElement } from 'react'
 import { boardStore, swarmPath, type BoardActionBody, type Board, type BoardRun, type BoardRunState, type BoardSyncState, type BoardTask } from './board-store'
 import { DutyTableEditor } from './DutyTableEditor'
 import { FlowChart } from './FlowChart'
@@ -51,7 +52,7 @@ export function SwarmTab({ sessionId, initialBoard, initialView, initialSelected
   initialError?: string
   initialActionError?: string
   initialSync?: BoardSyncState
-} = {}): JSX.Element {
+} = {}): ReactElement {
   const t = useT()
   const [board, setBoard] = useState<Board | null>(initialBoard ?? null)
   const [error, setError] = useState<string | null>(initialError ?? null)

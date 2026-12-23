@@ -3,6 +3,7 @@
 // and the created run id. Structural typing only: the tool block shape is
 // mirrored locally so the bundle keeps its externals table unchanged.
 import { useEffect, useState } from 'react'
+import type { ReactElement } from 'react'
 import { boardStore, type BoardTask, type BoardSyncState } from './board-store'
 import { statusT, useT } from './locale'
 import { agentIdentity, reviewLabel, reviewState } from './review-state'
@@ -91,7 +92,7 @@ function statusLabel(tasks: LiveTask[], t: Translate): { text: string; live: boo
   return { text: t('card.progress', { running, queued: tasks.length - running }), live: running > 0 }
 }
 
-export function SwarmDispatchCard({ block }: { block: ToolBlock }): JSX.Element {
+export function SwarmDispatchCard({ block }: { block: ToolBlock }): ReactElement {
   const t = useT()
   const settled = 'kind' in block
   const args = parseArgs(settled ? block.call?.argsRaw ?? undefined : block.argsRaw)

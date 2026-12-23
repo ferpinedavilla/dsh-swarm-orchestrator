@@ -2,12 +2,13 @@
 // any surface, including the new-session page where conversation tabs do not
 // render). Embeds the live board summary and the full roster editor.
 import { useEffect, useState } from 'react'
+import type { ReactElement } from 'react'
 import { boardStore, type Board, type BoardSyncState } from './board-store'
 import { DutyTableEditor } from './DutyTableEditor'
 import { RuntimeSettings } from './RuntimeSettings'
 import { statusT, useT } from './locale'
 
-export function SwarmSettingsSection(): JSX.Element {
+export function SwarmSettingsSection(): ReactElement {
   const t = useT()
   const [board, setBoard] = useState<Board | null>(null)
   const [error, setError] = useState<string | null>(null)

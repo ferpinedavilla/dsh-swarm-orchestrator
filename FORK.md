@@ -1,5 +1,17 @@
 # Fork local de dsh-swarm-orchestrator
 
+> **DSH 0.3.0-rc.5 (2026-12-23, versión 0.6.42).** Se integró upstream
+> `v0.6.41` (visibilidad de DSH 0.3.0-rc.3) en la rama `local/roles` mediante
+> la rama `compat/0.3.0-rc.5`. Se conservan los parches locales (T2.1, T2.2,
+> T2.4, T2.7 y el fallback de proveedor del 2026-12-21). Ajustes propios de
+> 0.3.0-rc.5: `engines.dsh >=0.3.0-rc.5 <0.4.0`, devDependencies de DSH
+> `0.3.0-rc.5`, `permissionPreset` en la autoridad delegada,
+> `Context`/slots/React 19 en el cliente y rotación de candidatos combinada
+> con el fallback de proveedor. Suite: 42 archivos, 1095 tests pasan y 1
+> omitido; build de host/cliente y `verify:build` en verde. Prueba viva en un
+> perfil aislado: run Swarm con builder + reviewer `completed`, captura del
+> dictamen del reviewer y gate de etapa leído del `flowStage` real.
+
 - **Repositorio de origen:** https://github.com/linkbag/dsh-swarm-orchestrator
 - **Tag de origen:** `v0.6.36`
 - **Commit de origen:** `4483626fc76a74233b67e49524a634de4315bab5`

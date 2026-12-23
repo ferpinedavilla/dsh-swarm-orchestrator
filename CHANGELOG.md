@@ -2,6 +2,20 @@
 
 Notable changes to `dsh-swarm-orchestrator`. Versions follow the npm package.
 
+## 0.6.42 — fork local compatible con DSH 0.3.0-rc.5
+
+- Integra upstream 0.6.41 (soporte de DSH 0.3.0-rc.3) en la rama local del fork y mantiene los parches de:
+  - validación dura de rol/etapa en `swarm_dispatch` contra el servicio `flowStage`;
+  - fallback de proveedor `neuralwatt/deepseek-v4.1-flash` → `opencode-go/deepseek-v4.1-flash` en runs de Swarm;
+  - política read-only por rol, captura del dictamen y etiquetas honestas del tablero.
+- DSH 0.3.0-rc.5:
+  - `engines.dsh >=0.3.0-rc.5 <0.4.0` y devDependencies 0.3.0-rc.5;
+  - `permissionPreset` en la autoridad delegada;
+  - cliente con `Context` de Cordis, augmentación de slots del renderer y tipos React 19;
+  - fallback de proveedor aplicado antes de la rotación de reintentos;
+  - pruebas de rutas/retries adaptadas a la misma política.
+- Verificación: 42 archivos, 1095 tests pasan, 1 omitido; `typecheck`, build de host/cliente y `verify:build` en verde. Prueba viva de un run con builder + reviewer en un perfil aislado (DSH 0.3.0-rc.5).
+
 ## 0.6.41 — English and Simplified Chinese guides
 
 - Updated both guides with a single-provider setup, quota recovery steps, storage recovery precautions and the defaults shipped in the web bundle.
