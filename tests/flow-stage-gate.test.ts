@@ -88,12 +88,13 @@ describe('T2.7: role map validation', () => {
     expect(() => validateFlowStageTasks(complete(2), [task('build', 'builder')])).toThrow(/rol "builder".*no permitido en modo "completo", etapa 2/)
   })
 
-  it('complete stage 4 allows planner and the technical architect consultation, not builder or reviewer', () => {
+  it('complete stage 4 allows planner, the technical architect consultation and the plan reviewer, not builder', () => {
     expect(() => validateFlowStageTasks(complete(4), [task('plan', 'planner')])).not.toThrow()
     expect(() => validateFlowStageTasks(complete(4), [task('consult', 'architect')])).not.toThrow()
+    expect(() => validateFlowStageTasks(complete(4), [task('verify', 'reviewer')])).not.toThrow()
     expect(() => validateFlowStageTasks(complete(4), [task('plan', 'planner'), task('consult', 'architect')])).not.toThrow()
+    expect(() => validateFlowStageTasks(complete(4), [task('plan', 'planner'), task('verify', 'reviewer', { reviewBy: 'reviewer' })])).not.toThrow()
     expect(() => validateFlowStageTasks(complete(4), [task('build', 'builder')])).toThrow(/no permitido/)
-    expect(() => validateFlowStageTasks(complete(4), [task('review', 'reviewer')])).toThrow(/no permitido/)
   })
 
   it('complete stage 5 allows a sole planner run and rejects mixing planner with execution or review', () => {

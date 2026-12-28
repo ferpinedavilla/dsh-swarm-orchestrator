@@ -34,7 +34,7 @@ export const FLOW_STAGE_ROLES: Readonly<Record<FlowStageMode, Readonly<Partial<R
     1: Object.freeze([]),
     2: Object.freeze(['architect']),
     3: Object.freeze([]),
-    4: Object.freeze(['planner', 'architect']),
+    4: Object.freeze(['planner', 'architect', 'reviewer']),
     5: Object.freeze(['builder', 'reviewer', 'integrator', 'security', 'planner']),
     6: Object.freeze([]),
   }),
@@ -117,6 +117,11 @@ export function readFlowStage(ctx: LookupContext, agent: unknown): FlowStageStat
  * T2.7 role validation against README 3.7. Throws before any run/child exists.
  * Resolved interpretation:
  * - `reviewBy` is validated against the same allowed-role map as the task role.
+ * - Stage 4 allows the planner, the technical architect consultation and the
+ *   reviewer (verification of the plan or a plan revision). The gate allows the
+ *   reviewer there; the stage-4 skill sets when that verification is mandatory
+ *   (in particular for a revision of an already approved plan). The amendment
+ *   cap per approved tramo-plan version is a governance rule, not flow state.
  * - Stage 5 requires a reviewer (explicit `reviewer` task or `reviewBy: "reviewer"`)
  *   when the run contains execution/review tasks (builder, integrator or reviewer).
  * - Stage 5 requires an `integrator` task only when more than one `builder` task

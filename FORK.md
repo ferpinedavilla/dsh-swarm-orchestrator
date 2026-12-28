@@ -85,8 +85,14 @@ Se usa el servicio real del bundle `../dsh-flow-stage`: `ctx.get('flowStage')?.g
 ### Extensión 2026-12-20 — plan por tramos y contingencias de etapa 5
 
 - **Mapa**: modo `completo`, etapa 5, suma `planner`. El planner se admite solo como rol único de su run; el run no mezcla builder, reviewer, integrator ni security. Un run solo de planner no exige reviewer. El planner no puede ser `reviewBy` de ninguna tarea en etapa 5. La etapa 5 sigue rechazando `architect` y `architectReview: true`; la inyección automática de architect sigue suprimida.
-- **Plan por tramos**: el número de tramos y su plan no viven en el estado del fork ni en un contador; los dicta el planner según el plan director y los criterios de corte, y el Lead los transcribe y commitea. La etapa 5 puede dictar el plan del tramo siguiente dentro del director aprobado o hasta dos enmiendas acotadas del plan vigente por plan director. La aprobación del plan director por el operador autoriza esas convocatorias acotadas.
+- **Plan por tramos**: el número de tramos y su plan no viven en el estado del fork ni en un contador; los dicta el planner según el plan director y los criterios de corte, y el Lead los transcribe y commitea. La etapa 5 puede dictar el plan del tramo siguiente dentro del director aprobado o hasta dos enmiendas acotadas del plan vigente por plan director. La aprobación del plan director por el operador autoriza esas convocatorias acotadas. (Actualizado 2026-12-28: ver la extensión siguiente.)
 - **Tests**: `tests/flow-stage-gate.test.ts` cubre planner solo permitido, mezcla planner+ejecución/revisión rechazada, planner con `reviewBy` rechazado y planner como `reviewBy` rechazado; `tests/service.test.ts` cubre por la herramienta real el run solo de planner en etapa 5 y el rechazo de los casos mezclados antes de crear run. `tests/flow-stage-gate.test.ts` conserva los casos de mapa, reviewer, integrator, security, servicio ausente e inválido.
+
+### Extensión 2026-12-28 — reviewer en etapa 4 y cupo por versión del plan del tramo
+
+- **Mapa**: modo `completo`, etapa 4, suma `reviewer` junto a `planner` y `architect` (consulta técnica). El reviewer se admite como tarea propia y como `reviewBy` de una tarea de planner; `builder` sigue rechazado. El gate no exige el reviewer en la etapa 4: no hay estado que distinga un plan inicial de una revisión. La skill de etapa 4 lo hace obligatorio al revisar un plan ya aprobado y opcional en el primer plan.
+- **Cupo**: sigue siendo dos enmiendas efectivas por plan, pero por versión aprobada del plan del tramo vigente y no por plan director. El plan del tramo siguiente es una versión nueva con su propio cupo. Al agotarlo se vuelve a la etapa 4; la versión nueva se verifica por el reviewer y, con la vuelta a la etapa 5 aprobada por el operador, arranca con cupo nuevo. No hay contador en el estado del fork ni en el gate.
+- **Tests**: `tests/flow-stage-gate.test.ts` actualiza el caso de etapa 4 (planner, architect y reviewer permitidos; builder rechazado; planner con `reviewBy: reviewer` permitido). `tests/service.test.ts` no cambia.
 
 ### Límite conocido
 

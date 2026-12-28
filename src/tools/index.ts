@@ -94,6 +94,7 @@ export function registerSwarmTools(ctx: Context, service: SwarmService): () => v
       + '(automatic; skip per-run with architectReview=false). '
       + 'Role/stage gate: the dispatching session\'s approved flow mode/stage (flowStage) must exist and allow every task role and reviewBy before the run is created; '
       + 'no state or no service rejects the dispatch. Stage 5 requires reviewer/reviewBy for execution/review tasks and requires an integrator with more than one builder; '
+      + 'Stage 4 allows planner, the technical architect consultation and reviewer (plan or plan-revision verification); the gate allows the reviewer there, while the stage-4 skill sets when that verification is mandatory. '
       + 'architect is not allowed at stage 5 (architectReview=true there is rejected); planner is allowed at stage 5 only as a sole planner run (plan amendment or next-tramo plan) and cannot be mixed with execution/review tasks. '
       + 'IMPORTANT: this returns when the run is CREATED, not finished — a run is finished only when swarm_status/swarm_wait shows it completed; '
       + 'never report a run as done without that. '
