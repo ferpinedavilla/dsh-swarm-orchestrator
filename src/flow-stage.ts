@@ -153,6 +153,15 @@ export function validateFlowStageTasks(state: FlowStageState, tasks: readonly Ta
         + `roles permitidos: ${allowed.join(', ')}; despacho rechazado.`,
       )
     }
+    // A reviewer-role task IS the review artifact: its verdict is what the Lead
+    // verifies and transcribes. Reviewing it again with another reviewer doubles
+    // the most expensive session (Claude/Sonnet) and adds no acceptance step.
+    if (task.role === 'reviewer' && task.reviewBy !== undefined) {
+      throw new Error(
+        `flow-stage: la tarea "${task.id}" es de rol "reviewer" y no lleva reviewBy; `
+        + 'su veredicto es el artefacto que el Lead verifica y transcribe. Quitá reviewBy; despacho rechazado.',
+      )
+    }
   }
   if (state.stage !== 5) return
 
@@ -191,4 +200,3 @@ export function assertFlowStageDispatch(ctx: LookupContext, agent: unknown, task
   validateFlowStageTasks(state, tasks)
   return state
 }
-

@@ -46,10 +46,11 @@ const taskItemSchema = {
     model: {
       type: 'object' as const,
       additionalProperties: true,
-      description: 'Optional { provider, model } for this task. Locked role pins take precedence.',
+      description: 'Optional { provider, model, reasoningEffort } for this task. Locked role pins take precedence.',
       properties: {
         provider: { type: 'string' as const, required: true as const },
         model: { type: 'string' as const, required: true as const },
+        reasoningEffort: { type: 'string' as const, description: 'Optional effort override for this task (for example low for a low-risk review).' },
       },
     },
     evidence: {

@@ -93,7 +93,8 @@ describe('T2.7: role map validation', () => {
     expect(() => validateFlowStageTasks(complete(4), [task('consult', 'architect')])).not.toThrow()
     expect(() => validateFlowStageTasks(complete(4), [task('verify', 'reviewer')])).not.toThrow()
     expect(() => validateFlowStageTasks(complete(4), [task('plan', 'planner'), task('consult', 'architect')])).not.toThrow()
-    expect(() => validateFlowStageTasks(complete(4), [task('plan', 'planner'), task('verify', 'reviewer', { reviewBy: 'reviewer' })])).not.toThrow()
+    expect(() => validateFlowStageTasks(complete(4), [task('plan', 'planner'), task('verify', 'reviewer')])).not.toThrow()
+    expect(() => validateFlowStageTasks(complete(4), [task('plan', 'planner'), task('verify', 'reviewer', { reviewBy: 'reviewer' })])).toThrow(/no lleva reviewBy/)
     expect(() => validateFlowStageTasks(complete(4), [task('build', 'builder')])).toThrow(/no permitido/)
   })
 
@@ -127,6 +128,14 @@ describe('T2.7: role map validation', () => {
   it('validates the reviewBy role against the same map', () => {
     expect(() => validateFlowStageTasks(complete(5), [task('a', 'builder', { reviewBy: 'architect' })])).toThrow(/rol de revisión "architect".*no permitido/)
     expect(() => validateFlowStageTasks(complete(2), [task('a', 'architect', { reviewBy: 'reviewer' })])).toThrow(/rol de revisión "reviewer".*no permitido/)
+  })
+
+  it('rejects reviewBy on a reviewer-role task: the verdict is the artifact, not another review', () => {
+    for (const stage of [4, 5] as const) {
+      expect(() => validateFlowStageTasks(complete(stage), [task('verify', 'reviewer', { reviewBy: 'reviewer' })])).toThrow(/rol "reviewer".*no lleva reviewBy/)
+    }
+    expect(() => validateFlowStageTasks(complete(5), [task('verify', 'reviewer')])).not.toThrow()
+    expect(() => validateFlowStageTasks(complete(5), [task('build', 'builder', { reviewBy: 'reviewer' })])).not.toThrow()
   })
 
   it('stage 5 requires reviewer/reviewBy for execution or review tasks', () => {

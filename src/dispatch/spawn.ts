@@ -148,6 +148,23 @@ export function taskReportRelPath(taskId: string, runId?: string, attemptId?: st
 /** Prompt for the review agent judging a completed task's output. */
 export function buildReviewPrompt(run: Run, task: Task, reviewerRole: RoleConfig, opts: { readOnly?: boolean } = {}): string {
   const readOnly = opts.readOnly === true || run.dispatch?.authority?.sandbox.mode === 'read-only'
+  // The dispatcher already ran the evidence contract. Show the recorded
+  // command + exit status + bounded output tail so the reviewer does not pay
+  // for re-discovering what the shell already answered; raw logs stay out.
+  const evidenceResults = (task.evidenceOutcomes ?? [])
+    .filter((record): record is Record<string, unknown> => record !== null && typeof record === 'object')
+    .filter((record) => typeof record.command === 'string')
+    .slice(0, 10)
+    .map((record) => {
+      const command = String(record.command).slice(0, 300)
+      const status = record.timedOut === true
+        ? 'TIMED OUT'
+        : typeof record.exitCode === 'number' ? `exit ${record.exitCode}` : 'no exit code'
+      const tail = typeof record.outputTail === 'string'
+        ? record.outputTail.replace(/\s+/g, ' ').trim().slice(0, 400)
+        : ''
+      return `- \`${command}\` — ${status}${tail.length > 0 ? `; last output: ${tail}` : ''}`
+    })
   return [
     `# Swarm review: ${task.subject}`,
     '',
@@ -161,33 +178,49 @@ export function buildReviewPrompt(run: Run, task: Task, reviewerRole: RoleConfig
     `id: ${task.id} — ${task.subject}`,
     task.description,
     '',
+    ...(task.writes !== undefined && task.writes.length > 0
+      ? ['## Declared write scope (the diff is your primary evidence)', ...task.writes.map((path) => `- \`${path}\``), '']
+      : []),
     '## The task agent\'s final summary',
     task.summary ?? '(no summary provided)',
     '',
     ...(task.evidence !== undefined
       ? [
-          '## Evidence contract the task had to satisfy (verify each item yourself)',
+          '## Evidence contract the task had to satisfy',
           ...(task.evidence.files ?? []).map((f) => `- File exists and is non-empty: \`${f}\``),
           ...(task.evidence.commands ?? []).map((c) => `- Command exits 0: \`${c}\``),
+          '',
+        ]
+      : []),
+    ...(evidenceResults.length > 0
+      ? [
+          '## Evidence results already recorded by the dispatcher (command, exit status, output tail)',
+          ...evidenceResults,
+          'Do not re-run a command whose recorded result already answers the question. Re-run only one whose result is missing or contradictory, and report its tail, never its full log.',
           '',
         ]
       : []),
     ...(readOnly
       ? [
           '## Final response contract',
-          'The workspace is read-only: do not write files. Return the complete review in your final response, ending with the required VERDICT line.',
+          'The workspace is read-only: do not write files. Return the complete review in your final response (concise and complete), ending with the required VERDICT line.',
           '',
         ]
       : task.evidence !== undefined || task.summary !== undefined
         ? [
             '## Where to start verifying',
             `- The task agent's own report: \`${taskReportRelPath(task.id, run.id, task.attemptId)}\` — read it, then verify its claims in the workspace rather than trusting it.`,
-            ...(task.evidence?.commands ?? []).length > 0 ? ['- Re-run the evidence commands above from the workspace root.'] : [],
             '',
           ]
         : []),
+    '## How to verify (scope: the delta, not the repository)',
+    '- Use the diff as your primary evidence: `git show --stat` and `git diff` for the declared paths above (or for the commit named in the summary).',
+    '- Read only the files the diff touches. Open a file outside the diff only when a symbol or contract referenced by the diff cannot be verified from the diff itself; say which symbol and why.',
+    '- Verify the task against its brief and the evidence contract. Re-running every command is unnecessary when its recorded result is attached.',
+    '- Report every BLOCKING finding in this single pass (file:line plus the exact closure condition); minor observations do not block. Do not hold a known finding for a later round.',
+    '',
     '## Your job',
-    'Inspect the claimed work in the workspace. Check it actually fulfils the task brief and is sound.',
+    'Check that the claimed work fulfils the task brief and is sound, within the scope above.',
     task.reviewFeedback !== undefined ? `This task already went through ${task.reviews ?? 0} review round(s); the previous feedback was: ${task.reviewFeedback}` : '',
     '',
     readOnly ? 'Answer with your complete assessment, then end your reply with EXACTLY one line:' : 'Answer with a short assessment, then end your reply with EXACTLY one line:',
@@ -422,6 +455,14 @@ export async function spawnTaskAgent(
       // start() throw (model unavailable) must never inherit a fast-failure read.
       lastFailureWasFast = false
       if (opts.signal.aborted) return { ok: false, reason: 'child cancelled before spawn' }
+      // Attribute a start rejection to the candidate that failed. The effort
+      // ladder looks the failed candidate up by provider/model; an outcome
+      // without a route falls back to chain[0] and would retry the
+      // quota-exhausted primary instead of the fallback candidate.
+      const candidateRoute = {
+        ...(candidate.provider.length > 0 ? { provider: candidate.provider } : {}),
+        ...(candidate.model.length > 0 ? { model: candidate.model } : {}),
+      }
       const requestedPin = keepPin ? ('initialEffort' in opts ? opts.initialEffort : opts.role.reasoningEffort) : rung
       const pin = opts.preflightEffort === undefined ? requestedPin : opts.preflightEffort(candidate, requestedPin)
       const agentOptions = {
@@ -468,20 +509,20 @@ export async function spawnTaskAgent(
             const next = chain[chain.indexOf(candidate) + 1]
             opts.onFallback?.(candidate, next, failure.kind === 'quota' ? 'quota' : 'timeout')
             if (next !== undefined) continue
-            return { ok: false, reason: lastReason, failure, chainExhausted: true }
+            return { ok: false, reason: lastReason, failure, chainExhausted: true, ...candidateRoute }
           }
-          return { ok: false, reason: lastReason, failure }
+          return { ok: false, reason: lastReason, failure, ...candidateRoute }
         }
-        if (failure !== undefined && ['permanent', 'cancelled', 'effort'].includes(failure.kind)) return { ok: false, reason: lastReason, failure }
+        if (failure !== undefined && ['permanent', 'cancelled', 'effort'].includes(failure.kind)) return { ok: false, reason: lastReason, failure, ...candidateRoute }
         if (isModelUnavailableError(err)) {
           // The chain walk belongs to a full pass only: a single-candidate pass
           // (the effort retry) must never advance the A6 rotation.
           const next = only === undefined ? chain[chain.indexOf(candidate) + 1] : undefined
           opts.onFallback?.(candidate, next)
           if (next !== undefined) continue
-          return { ok: false, reason: `all model candidates unavailable (last: ${lastReason})` }
+          return { ok: false, reason: `all model candidates unavailable (last: ${lastReason})`, ...candidateRoute }
         }
-        return { ok: false, reason: lastReason, ...(failure !== undefined ? { failure } : {}) }
+        return { ok: false, reason: lastReason, ...(failure !== undefined ? { failure } : {}), ...candidateRoute }
       }
 
       lastProvider = candidate.provider.length > 0 ? candidate.provider : undefined

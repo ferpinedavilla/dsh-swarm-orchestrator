@@ -255,6 +255,33 @@ describe('T2.2: exhausting failures walk the candidate chain once per attempt', 
     expect(fallback).toHaveBeenCalledTimes(1)
   })
 
+  it('an effort rejection starting the fallback retries the fallback candidate, never the quota-exhausted primary', async () => {
+    const quota = classifyLlmFailure({ code: 'QUOTA', status: 429 })
+    const calls: SpawnRequest[] = []
+    let starts = 0
+    const start: SpawnDeps['start'] = vi.fn(async (request) => {
+      starts += 1
+      if (starts === 2) {
+        // The fallback candidate cannot start with the pinned effort: the
+        // ladder must retry THIS candidate, not the exhausted primary.
+        throw Object.assign(new Error('UNSUPPORTED_REASONING_EFFORT'), { code: 'UNSUPPORTED_REASONING_EFFORT', status: 400 })
+      }
+      calls.push(request)
+      return { id: `child-${calls.length}`, result: Promise.resolve(starts === 1 ? emptyError : completed), dispose: async () => {} }
+    })
+    const result = await spawnTaskAgent({ start }, {
+      ...defaults(),
+      initialEffort: 'max',
+      effortRungs: ['high', undefined],
+      failureForChild: (id) => id === 'child-1' ? quota : undefined,
+    })
+    expect(result).toMatchObject({ ok: true, provider: 'fake-fallback', model: 'model-b' })
+    expect(attempted(calls)).toEqual([
+      ['fake-primary', 'model-a', 'max'],
+      ['fake-fallback', 'model-b', 'high'],
+    ])
+  })
+
   it('a quota failure on every candidate marks the chain exhausted instead of retrying the primary', async () => {
     const failure = classifyLlmFailure({ code: 'QUOTA', status: 429 })
     const rig = fakeChildren(() => ({ ...emptyError, diagnostic: 'quota exhausted' }))
@@ -325,4 +352,3 @@ describe('T2.2: exhausting failures walk the candidate chain once per attempt', 
     expect(rig.calls).toHaveLength(2)
   })
 })
-

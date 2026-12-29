@@ -414,5 +414,26 @@ describe('T2.1: role-aware read-only prompts', () => {
     const writing = buildReviewPrompt(run, reviewed, reader)
     expect(writing).toContain("The task agent's own report")
   })
-})
 
+  it('a reviewer gets the recorded evidence and a delta-only scope instead of re-running the repo', () => {
+    const reviewed = {
+      ...task,
+      summary: 'the task finished its work',
+      writes: ['src/a.py', 'tests/test_a.py'],
+      evidenceOutcomes: [
+        { command: 'pytest -q tests/test_a.py', exitCode: 0, timedOut: false, elapsedMs: 12, outputTail: '3 passed' },
+        { command: 'python -m a --check', exitCode: 1, timedOut: false, elapsedMs: 5, outputTail: 'boom' },
+      ],
+    }
+    const prompt = buildReviewPrompt(run, reviewed, reader)
+    expect(prompt).toContain('src/a.py')
+    expect(prompt).toContain('Evidence results already recorded by the dispatcher')
+    expect(prompt).toContain('pytest -q tests/test_a.py')
+    expect(prompt).toContain('exit 0; last output: 3 passed')
+    expect(prompt).toContain('exit 1; last output: boom')
+    expect(prompt).toContain('How to verify (scope: the delta, not the repository)')
+    expect(prompt).toContain('Read only the files the diff touches')
+    expect(prompt).not.toContain('Re-run the evidence commands')
+    expect(prompt).not.toContain('Inspect the claimed work in the workspace')
+  })
+})

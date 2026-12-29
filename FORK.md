@@ -7,7 +7,7 @@
 > 0.3.0-rc.5: `engines.dsh >=0.3.0-rc.5 <0.4.0`, devDependencies de DSH
 > `0.3.0-rc.5`, `permissionPreset` en la autoridad delegada,
 > `Context`/slots/React 19 en el cliente y rotación de candidatos combinada
-> con el fallback de proveedor. Suite: 42 archivos, 1095 tests pasan y 1
+> con el fallback de proveedor. Suite: 42 archivos, 1098 tests pasan y 1
 > omitido; build de host/cliente y `verify:build` en verde. Prueba viva en un
 > perfil aislado: run Swarm con builder + reviewer `completed`, captura del
 > dictamen del reviewer y gate de etapa leído del `flowStage` real.
@@ -93,6 +93,14 @@ Se usa el servicio real del bundle `../dsh-flow-stage`: `ctx.get('flowStage')?.g
 - **Mapa**: modo `completo`, etapa 4, suma `reviewer` junto a `planner` y `architect` (consulta técnica). El reviewer se admite como tarea propia y como `reviewBy` de una tarea de planner; `builder` sigue rechazado. El gate no exige el reviewer en la etapa 4: no hay estado que distinga un plan inicial de una revisión. La skill de etapa 4 lo hace obligatorio al revisar un plan ya aprobado y opcional en el primer plan.
 - **Cupo**: sigue siendo dos enmiendas efectivas por plan, pero por versión aprobada del plan del tramo vigente y no por plan director. El plan del tramo siguiente es una versión nueva con su propio cupo. Al agotarlo se vuelve a la etapa 4; la versión nueva se verifica por el reviewer y, con la vuelta a la etapa 5 aprobada por el operador, arranca con cupo nuevo. No hay contador en el estado del fork ni en el gate.
 - **Tests**: `tests/flow-stage-gate.test.ts` actualiza el caso de etapa 4 (planner, architect y reviewer permitidos; builder rechazado; planner con `reviewBy: reviewer` permitido). `tests/service.test.ts` no cambia.
+
+### Extensión 2026-12-29 — reviewer acotado al delta y sin gate sobre el reviewer
+
+- **Gate**: una tarea de rol `reviewer` no admite `reviewBy` en ninguna etapa (rechazo en `validateFlowStageTasks`); su veredicto es el artefacto que el Lead verifica y transcribe. Antes se podía despachar una tarea `reviewer` con `reviewBy: reviewer`, que creaba una segunda sesión de Claude/Sonnet sobre el mismo veredicto.
+- **Prompt de revisión** (`buildReviewPrompt`): incluye los resultados de evidencia ya registrados por el dispatcher (comando, exit code y cola acotada) y declara el alcance delta (diff de los archivos del contrato); pide verificar sólo el delta y no re-ejecutar toda la evidencia. El veredicto agrupa todos los bloqueantes en una pasada.
+- **Fallback de cuota**: un rechazo de arranque (`start`) se atribuye al candidato que falló; la escalera de esfuerzo reintenta ese candidato y no cae a `chain[0]`, por lo que un fallback con esfuerzo no vuelve a golpear al primario con cuota agotada.
+- **Skills y prompt de etapa**: prohíben `reviewBy` en tareas de reviewer, exigen verificar el delta y, tras dos NO APROBADO consecutivos, no despachar otra versión sin la vuelta de etapa/consulta técnica.
+- **Tests**: `tests/flow-stage-gate.test.ts` cubre el rechazo; `tests/failures.test.ts` cubre el fallback con rechazo de esfuerzo; `tests/artifacts-policy.test.ts` cubre el prompt de revisión con evidencia registrada y alcance delta.
 
 ### Límite conocido
 
