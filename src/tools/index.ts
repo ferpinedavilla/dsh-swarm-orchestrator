@@ -91,8 +91,8 @@ export function registerSwarmTools(ctx: Context, service: SwarmService): () => v
       'Submit a swarm run: a task DAG executed by parallel role agents (models come from the swarm duty table; check the Swarm dashboard tab). '
       + 'Use ONLY when the human explicitly asks for a swarm / multi-agent run — never as a default way to work a task. '
       + 'Shape: ONE run per goal — put parallel workstreams in the same DAG as concurrent tasks, never in separate runs. '
-      + 'If you have already planned, pass your plan as the spec and tasks: an architect agent reviews and refines it into PLAN.md before any builder starts '
-      + '(automatic; skip per-run with architectReview=false). '
+      + 'The flow never injects an architect review automatically: dispatch an explicit architect task only for a closed technical consultation '
+      + '(1–3 questions, never an open plan review); architectReview=true is rejected in the flow. '
       + 'Role/stage gate: the dispatching session\'s approved flow mode/stage (flowStage) must exist and allow every task role and reviewBy before the run is created; '
       + 'no state or no service rejects the dispatch. Stage 5 requires reviewer/reviewBy for execution/review tasks and requires an integrator with more than one builder; '
       + 'Stage 4 allows planner, the technical architect consultation and reviewer (plan or plan-revision verification); the gate allows the reviewer there, while the stage-4 skill sets when that verification is mandatory. '
@@ -109,7 +109,7 @@ export function registerSwarmTools(ctx: Context, service: SwarmService): () => v
       policy: { type: 'object', additionalProperties: false, description: 'Versioned acceptance policy; defaults to advisory evidence, warn review, advisory isolation.', properties: { version: { type: 'integer', enum: [1], required: true }, ...policyFields } },
       budget: { type: 'object', additionalProperties: false, description: 'Run-level observed-request budget; hard mode is refused on uncertified hosts. Token/cost values are advisory, not enforced caps.', properties: { mode: { type: 'string', enum: ['advisory', 'hard'], required: true }, maxRequests: { type: 'integer', description: 'Nonnegative observed-reservation limit for this run.' }, maxTokens: { type: 'integer', description: 'Nonnegative advisory token allowance; not a certified cap.' }, maxCostUsd: { type: 'number', description: 'Nonnegative advisory USD allowance; actual cost remains unknown.' } } },
       endorse: { type: 'boolean', description: 'Set true ONLY when the human has explicitly approved spawning this run' },
-      architectReview: { type: 'boolean', description: 'Set false to skip the architect-review first task for this run (or true to force it when the deployment default is off)' },
+      architectReview: { type: 'boolean', description: 'Rejected as true in the flow: the Architect is dispatched as an explicit task for 1–3 closed questions; there is no automatic open plan review.' },
     },
     output: {
       schema: { type: 'string' },
@@ -122,13 +122,17 @@ export function registerSwarmTools(ctx: Context, service: SwarmService): () => v
       // caller agent (exec.agent), and the approved mode/stage comes ONLY from
       // the read-only flowStage service for that session.
       const flow = assertFlowStageDispatch(ctx, exec.agent, tasks)
-      if (flow.stage === 5 && args.architectReview === true) {
-        throw new Error('flow-stage: en etapa 5 no se permite architect; no pidas architectReview=true en este despacho.')
+      if (args.architectReview === true) {
+        throw new Error(
+          flow.stage === 5
+            ? 'flow-stage: en etapa 5 no se permite architect; no pidas architectReview=true en este despacho.'
+            : 'flow-stage: el flujo no pide una revisión abierta del plan; convocá al Architect como tarea explícita con 1–3 preguntas cerradas (architectReview=true rechazado).',
+        )
       }
-      // Stage 5 never admits architect, so suppress the default architect-review
-      // injection there (the service's requireArchitectReview default stays
-      // unchanged for the stages that do allow architect).
-      const architectReview = flow.stage === 5 ? false : args.architectReview
+      // The flow never injects an architect review: the Lead dispatches an
+      // explicit architect task only for a closed technical consultation.
+      // The service keeps the upstream injection behavior for direct callers.
+      const architectReview = false
       const result = service.dispatch(
         {
           title: args.title,

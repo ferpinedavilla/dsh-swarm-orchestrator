@@ -70,7 +70,7 @@ Se usa el servicio real del bundle `../dsh-flow-stage`: `ctx.get('flowStage')?.g
   - `readFlowStage(ctx, agent)` resuelve `ctx.get('flowStage')` en el momento del despacho, valida la forma y convierte servicio ausente, `get` que falla, `undefined` o valor inválido en rechazo conservador;
   - `validateFlowStageTasks(state, tasks)` valida cada rol y cada `reviewBy` contra el mapa, y en etapa 5 exige reviewer y (con más de un builder) integrator; además, en etapa 5 el planner solo se admite como rol único de su run y nunca como `reviewBy`;
   - `assertFlowStageDispatch(ctx, agent, tasks)` hace lectura + validación.
-- `src/tools/index.ts`: `swarm_dispatch` llama a `assertFlowStageDispatch(ctx, exec.agent, tasks)` **antes** de `service.dispatch`; un rechazo no crea run ni child. En etapa 5 suprime la inyección automática de `architect` (no permitido en esa etapa) y rechaza `architectReview: true`. La descripción de la herramienta anuncia el gate. No se agregó herramienta para cambiar etapa/modo.
+- `src/tools/index.ts`: `swarm_dispatch` llama a `assertFlowStageDispatch(ctx, exec.agent, tasks)` **antes** de `service.dispatch`; un rechazo no crea run ni child. El flujo no inyecta nunca una revisión automática de `architect`: el Lead despacha una tarea `architect` explícita solo para una consulta acotada; `architectReview: true` se rechaza en cualquier etapa (en la 5, porque no hay architect). La descripción de la herramienta anuncia el gate. No se agregó herramienta para cambiar etapa/modo.
 - Tests: `tests/flow-stage-gate.test.ts` (18 casos puros: resolución del servicio, sesión, mapa, `reviewBy`, reviewer/integrator/security, planner acotado en etapa 5, ausencia/undefined/inválido) y 4 casos de integración en `tests/service.test.ts` por la herramienta real y el servicio real (rechazo sin run ni child, sesión usada, servicio ausente/estado indefinido, roles válidos, etapa 4, etapa 5, supresión de architect). `tests/tool-contracts.test.ts` se adaptó al gate.
 
 ### Interpretaciones resueltas
@@ -80,7 +80,7 @@ Se usa el servicio real del bundle `../dsh-flow-stage`: `ctx.get('flowStage')?.g
 - **Security**: se permite en etapa 5 y nunca se exige.
 - **Mapa**: modo `completo` admite etapas 0–6 con los roles de README §3.7; modo `abreviado` solo admite etapas 0 y 5; etapa 0 de abreviado no despacha roles; `architect`/`planner` quedan rechazados en abreviado. En `completo` etapa 5 el planner se admite solo como rol único de su run (plan del tramo siguiente o enmienda de plan) y no como `reviewBy`; un run solo de planner no exige reviewer.
 - **Fuente única**: solo el estado leído del servicio de la sesión; no hay fallback a `completo`/`abreviado`, ni configuración que lo sustituya.
-- **Inyección de architect**: en etapa 5 no hay architect permitido, así que el default `requireArchitectReview` no inyecta esa tarea en un despacho de etapa 5; `architectReview: true` explícito se rechaza. En etapas 2/4 la inyección conserva su comportamiento.
+- **Inyección de architect**: `swarm_dispatch` no inyecta nunca esa tarea en el flujo. El servicio conserva `requireArchitectReview` para llamadas directas fuera de la herramienta. `architectReview: true` se rechaza en cualquier etapa; el Architect solo se despacha como tarea explícita en las etapas 2 y 4, con 1–3 preguntas cerradas y sin revisión abierta del plan.
 
 ### Extensión 2026-12-20 — plan por tramos y contingencias de etapa 5
 

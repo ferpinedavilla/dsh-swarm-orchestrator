@@ -79,7 +79,7 @@ For **parallel tasks**, ask the chat agent to use `swarm_dispatch`. Try this pro
 
 > Use Swarm to audit this repository. Have one builder check installation instructions and another check configuration examples. Have an integrator combine their findings after both finish. Ask a reviewer to verify the report. Show me the plan before launching.
 
-Check the dependencies and choose **Endorse & Launch** on a waiting plan. Tool dispatch normally waits for endorsement unless `endorse: true` is allowed and supplied. By default, Swarm adds an architect if the graph has none. That architect uses `PLAN-<runId>.md` when writable and hands off the plan in the session otherwise. Set `architectReview: false` for a dispatch that needs no added architect.
+Check the dependencies and choose **Endorse & Launch** on a waiting plan. Tool dispatch normally waits for endorsement unless `endorse: true` is allowed and supplied. In the stage flow, `swarm_dispatch` never adds an architect automatically: the Lead dispatches an explicit architect task only for a closed technical consultation (1–3 questions, no open plan review); `architectReview: true` is rejected. The service-level `requireArchitectReview` remains for direct callers.
 
 - **Board** shows the queue, active work and results. Open a task for its notes, attempts, evidence and review decisions.
 - **Flow** shows which tasks can run together and which prerequisite is blocking a later step. Switch from **This workspace** to **All** to find runs from other chats. If DSH cannot resolve the workspace, Swarm shows all workspaces.

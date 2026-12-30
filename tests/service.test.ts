@@ -1876,6 +1876,33 @@ describe('swarm service (integration, fake subagents)', () => {
     service.abort(run.id)
   })
 
+  it('T2.7: the flow tool never triggers an open architect review and rejects architectReview=true', async () => {
+    const { ctx, service, dir } = await bootSwarm({ requireArchitectReview: true })
+    contexts.push(ctx)
+    dirs.push(dir)
+    const tool = registerDispatchTool(service, { get: () => ({ mode: 'completo', stage: 4 }) })
+    const exec = { agent: makeDispatcher(), signal: new AbortController().signal }
+    const table = structuredClone(service.duty.get())
+    table.roles.planner = {
+      ...table.roles.builder,
+      id: 'planner', label: 'Planner', description: 'Dictates the plan.', persona: 'You are the planner.', agentPreset: 'swarm-planner',
+    }
+    service.setDutyTable(table, 'test')
+    const created = await tool.execute(
+      { title: 'plan only', spec: 's', tasks: [{ id: 'p', subject: 'P', description: 'd', role: 'planner' }] },
+      exec,
+    )
+    expect(String(created)).toMatch(/Run run-.* created with 1 tasks/)
+    const run = service.snapshot().runs.find((candidate) => candidate.title === 'plan only')!
+    expect(run.taskIds).toEqual(['p'])
+    service.abort(run.id)
+    await expect(tool.execute(
+      { title: 'open review', spec: 's', tasks: [{ id: 'p', subject: 'P', description: 'd', role: 'planner' }], architectReview: true },
+      exec,
+    )).rejects.toThrow(/no pide una revisión abierta del plan/)
+    expect(service.snapshot().runs.filter((candidate) => candidate.title === 'open review')).toHaveLength(0)
+  })
+
   it('T2.7: rejects stage 5 without reviewer, multi-builder without integrator, and architectReview=true at stage 5', async () => {
     const { ctx, service, fake, dir } = await bootSwarm({ requireArchitectReview: true })
     contexts.push(ctx)
