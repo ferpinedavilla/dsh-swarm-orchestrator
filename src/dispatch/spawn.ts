@@ -119,6 +119,9 @@ export function buildTaskPrompt(run: Run, task: Task, role: RoleConfig, context:
     ...(readOnly
       ? ['- Finish with the complete requested artifact in your final response.']
       : ['- Finish with a concise final summary: what changed, where, and how it was verified.']),
+    ...(role.id === 'reviewer'
+      ? ['- Use the diff or errata attached in this brief as your evidence; do not rebuild it with git. If it is missing, ask for it in one line and stop.']
+      : []),
     '',
     ...(readOnly ? ['The workspace is read-only. Do not write files. Return the complete requested artifact in your final response; the dispatcher takes the result from that message and the review gate.'] : [
       '## Mandatory final action — write your task report (J10)',
@@ -214,7 +217,7 @@ export function buildReviewPrompt(run: Run, task: Task, reviewerRole: RoleConfig
           ]
         : []),
     '## How to verify (scope: the delta, not the repository)',
-    '- Use the diff as your primary evidence: `git show --stat` and `git diff` for the declared paths above (or for the commit named in the summary).',
+    '- Use the diff or errata attached in this prompt as your primary evidence (the Lead pastes the bounded `git diff` or the errata); if none is attached, use `git show --stat` and `git diff` for the declared paths. Verify the claims against the files the diff touches; never paste a full log.',
     '- Read only the files the diff touches. Open a file outside the diff only when a symbol or contract referenced by the diff cannot be verified from the diff itself; say which symbol and why.',
     '- Verify the task against its brief and the evidence contract. Re-running every command is unnecessary when its recorded result is attached.',
     '- Report every BLOCKING finding in this single pass (file:line plus the exact closure condition); minor observations do not block. Do not hold a known finding for a later round.',
