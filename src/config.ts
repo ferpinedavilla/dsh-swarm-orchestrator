@@ -117,6 +117,7 @@ export const Config = Schema.object({
     'swarm-planner',
     'swarm-reviewer',
     'swarm-security',
+    'swarm-researcher',
   ]).description(
     'Duty-table agentPreset ids whose roles are read-only: they get the no-J10 prompt, no plan file, '
     + 'and tasks for them may not declare evidence.commands. Empty disables the per-role rule '

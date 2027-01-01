@@ -30,11 +30,11 @@ interface LookupContext {
 /** README 3.7 role map. `undefined` means the mode/stage combination is not valid. */
 export const FLOW_STAGE_ROLES: Readonly<Record<FlowStageMode, Readonly<Partial<Record<FlowStageNumber, readonly string[]>>>>> = Object.freeze({
   completo: Object.freeze({
-    0: Object.freeze([]),
-    1: Object.freeze([]),
-    2: Object.freeze(['architect']),
-    3: Object.freeze([]),
-    4: Object.freeze(['planner', 'architect', 'reviewer']),
+    0: Object.freeze(['researcher']),
+    1: Object.freeze(['researcher']),
+    2: Object.freeze(['architect', 'researcher']),
+    3: Object.freeze(['researcher']),
+    4: Object.freeze(['planner', 'architect', 'reviewer', 'researcher']),
     5: Object.freeze(['builder', 'reviewer', 'integrator', 'security', 'planner']),
     6: Object.freeze([]),
   }),
@@ -118,10 +118,15 @@ export function readFlowStage(ctx: LookupContext, agent: unknown): FlowStageStat
  * Resolved interpretation:
  * - `reviewBy` is validated against the same allowed-role map as the task role.
  * - Stage 4 allows the planner, the technical architect consultation and the
- *   reviewer (verification of the plan or a plan revision). The gate allows the
+ *   reviewer (verification of the plan or a plan revision), plus the read-only
+ *   researcher. The gate allows the
  *   reviewer there; the stage-4 skill sets when that verification is mandatory
  *   (in particular for a revision of an already approved plan). The amendment
  *   cap per approved tramo-plan version is a governance rule, not flow state.
+ * - Complete stages 0, 1, 2, 3 and 4 allow the read-only researcher for evidence;
+ *   stage 3 uses it only to verify facts, and a contradiction requests a return
+ *   to the stage that decides. Stages 5 and 6 do not allow it; abbreviated mode
+ *   never does.
  * - Stage 5 requires a reviewer (explicit `reviewer` task or `reviewBy: "reviewer"`)
  *   when the run contains execution/review tasks (builder, integrator or reviewer).
  * - Stage 5 requires an `integrator` task only when more than one `builder` task

@@ -24,7 +24,7 @@
 
 ### T2.1 — Read-only por rol, J10 y evidencia
 
-- `src/config.ts`: nueva opción `readOnlyPresets` (por defecto `swarm-architect`, `swarm-planner`, `swarm-reviewer`, `swarm-security`), lista configurable de `agentPreset` read-only.
+- `src/config.ts`: nueva opción `readOnlyPresets` (por defecto `swarm-architect`, `swarm-planner`, `swarm-reviewer`, `swarm-security`, `swarm-researcher`), lista configurable de `agentPreset` read-only.
 - `src/domain/duty-table.ts`: helper `roleIsReadOnly(role, readOnlyPresets)`; el criterio es el `agentPreset` del rol, no la autoridad del run.
 - `src/service.ts`:
   - el prompt de tarea/revisión recibe el criterio read-only por rol, además del read-only de la autoridad del run;

@@ -76,22 +76,27 @@ describe('T2.7: role map validation', () => {
   const complete = (stage: FlowStageState['stage']): FlowStageState => ({ mode: 'completo', stage })
   const abbreviated = (stage: FlowStageState['stage']): FlowStageState => ({ mode: 'abreviado', stage })
 
-  it('declares no Swarm roles for complete stages 0, 1, 3 and 6', () => {
-    for (const stage of [0, 1, 3, 6] as const) {
-      expect(allowedRolesFor('completo', stage)).toEqual([])
-      expect(() => validateFlowStageTasks(complete(stage), [task('a', 'builder')])).toThrow(/no se despachan roles de Swarm/)
+  it('complete stages 0, 1, 3 and 6 allow no builder; stages 0, 1 and 3 allow only the researcher', () => {
+    for (const stage of [0, 1, 3] as const) {
+      expect(allowedRolesFor('completo', stage)).toEqual(['researcher'])
+      expect(() => validateFlowStageTasks(complete(stage), [task('a', 'researcher')])).not.toThrow()
+      expect(() => validateFlowStageTasks(complete(stage), [task('a', 'builder')])).toThrow(/rol "builder".*no permitido/)
     }
+    expect(allowedRolesFor('completo', 6)).toEqual([])
+    expect(() => validateFlowStageTasks(complete(6), [task('a', 'researcher')])).toThrow(/no se despachan roles de Swarm/)
   })
 
-  it('complete stage 2 allows only architect', () => {
+  it('complete stage 2 allows only architect and researcher', () => {
     expect(() => validateFlowStageTasks(complete(2), [task('plan', 'architect')])).not.toThrow()
+    expect(() => validateFlowStageTasks(complete(2), [task('research', 'researcher')])).not.toThrow()
     expect(() => validateFlowStageTasks(complete(2), [task('build', 'builder')])).toThrow(/rol "builder".*no permitido en modo "completo", etapa 2/)
   })
 
-  it('complete stage 4 allows planner, the technical architect consultation and the plan reviewer, not builder', () => {
+  it('complete stage 4 allows planner, the technical architect consultation, the plan reviewer and the researcher, not builder', () => {
     expect(() => validateFlowStageTasks(complete(4), [task('plan', 'planner')])).not.toThrow()
     expect(() => validateFlowStageTasks(complete(4), [task('consult', 'architect')])).not.toThrow()
     expect(() => validateFlowStageTasks(complete(4), [task('verify', 'reviewer')])).not.toThrow()
+    expect(() => validateFlowStageTasks(complete(4), [task('research', 'researcher')])).not.toThrow()
     expect(() => validateFlowStageTasks(complete(4), [task('plan', 'planner'), task('consult', 'architect')])).not.toThrow()
     expect(() => validateFlowStageTasks(complete(4), [task('plan', 'planner'), task('verify', 'reviewer')])).not.toThrow()
     expect(() => validateFlowStageTasks(complete(4), [task('plan', 'planner'), task('verify', 'reviewer', { reviewBy: 'reviewer' })])).toThrow(/no lleva reviewBy/)
@@ -121,7 +126,9 @@ describe('T2.7: role map validation', () => {
   it('abbreviated mode never allows architect or planner and only accepts stages 0 and 5', () => {
     expect(() => validateFlowStageTasks(abbreviated(5), [task('plan', 'architect')])).toThrow(/no permitido/)
     expect(() => validateFlowStageTasks(abbreviated(5), [task('plan', 'planner')])).toThrow(/no permitido/)
+    expect(() => validateFlowStageTasks(abbreviated(5), [task('research', 'researcher')])).toThrow(/no permitido/)
     expect(() => validateFlowStageTasks(abbreviated(0), [task('a', 'builder')])).toThrow(/no se despachan roles de Swarm/)
+    expect(() => validateFlowStageTasks(abbreviated(0), [task('research', 'researcher')])).toThrow(/no se despachan roles de Swarm/)
     expect(() => validateFlowStageTasks(abbreviated(2), [task('a', 'builder')])).toThrow(/combinación inválida/)
   })
 

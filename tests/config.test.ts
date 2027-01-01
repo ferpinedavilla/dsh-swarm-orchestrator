@@ -19,9 +19,9 @@ describe('config schema', () => {
     expect(parsed.storageDir).toBe('D:/tmp/swarm-test')
   })
 
-  it('defaults readOnlyPresets to the four read-only role presets and accepts a custom list', () => {
+  it('defaults readOnlyPresets to the five read-only role presets and accepts a custom list', () => {
     const parsed = Config({} as SwarmConfig)
-    expect(parsed.readOnlyPresets).toEqual(['swarm-architect', 'swarm-planner', 'swarm-reviewer', 'swarm-security'])
+    expect(parsed.readOnlyPresets).toEqual(['swarm-architect', 'swarm-planner', 'swarm-reviewer', 'swarm-security', 'swarm-researcher'])
     const custom = Config({ readOnlyPresets: ['custom-readonly'] } as Partial<SwarmConfig> as SwarmConfig)
     expect(custom.readOnlyPresets).toEqual(['custom-readonly'])
   })
